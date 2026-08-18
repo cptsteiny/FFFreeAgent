@@ -1,0 +1,41 @@
+# --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# --- Local data: snapshots and the derived DuckDB cache ---
+# data/registry/*.csv IS tracked on purpose (player_registry, aliases,
+# manual_overrides, teams) -- see design doc 4.4.1
+data/snapshots/
+data/ffdraft.duckdb
+data/ffdraft.duckdb.wal
+*.duckdb
+*.duckdb.wal
+
+# Transient regeneration artifact, diffed against league.toml then discarded
+league.generated.toml
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+
+# --- Tooling caches ---
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+
+# --- OS / editor ---
+Thumbs.db
+Desktop.ini
+.DS_Store
+.idea/
+.vscode/
