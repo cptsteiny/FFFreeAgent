@@ -39,3 +39,6 @@ Desktop.ini
 .DS_Store
 .idea/
 .vscode/
+
+# SDD controller scratch (progress ledger, briefs, review packages)
+.superpowers/
