@@ -1,0 +1,35 @@
+[project]
+name = "ffdraft"
+version = "0.1.0"
+description = "A personal fantasy football draft assistant for Yahoo Fantasy Sports"
+readme = "README.md"
+authors = [
+    { name = "Justin Steinfadt", email = "jdrsteiny@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "duckdb",
+    "filelock",
+    "httpx",
+    "keyring",
+    "nflreadpy",
+    "polars",
+    "python-dotenv",
+    "rapidfuzz",
+    "tomli-w",
+    "typer",
+]
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-cov",
+    "respx",
+]
+
+[tool.setuptools]
+packages = ["ffdraft"]
