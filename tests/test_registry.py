@@ -1,0 +1,129 @@
+from datetime import date, datetime, timezone
+
+from ffdraft.identity.registry import Registry, seed_dst_entries
+
+
+def test_first_uid_is_p00001(cfg):
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857")
+    assert uid == "p00001"
+
+
+def test_uids_increment(cfg):
+    reg = Registry.load(cfg)
+    a = reg.get_or_assign(kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857")
+    b = reg.get_or_assign(kind="PLAYER", display_name="Ja'Marr Chase", gsis_id="00-0036900")
+    assert (a, b) == ("p00001", "p00002")
+
+
+def test_same_gsis_id_returns_same_uid(cfg):
+    reg = Registry.load(cfg)
+    a = reg.get_or_assign(kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857")
+    b = reg.get_or_assign(kind="PLAYER", display_name="Joshua Allen", gsis_id="00-0034857")
+    assert a == b
+    assert len(reg.entries) == 1
+
+
+def test_falls_back_to_name_position_birthdate(cfg):
+    reg = Registry.load(cfg)
+    a = reg.get_or_assign(
+        kind="PLAYER", display_name="Rookie Guy", merge_name="rookieguy",
+        position="WR", birthdate=date(2004, 1, 1),
+    )
+    b = reg.get_or_assign(
+        kind="PLAYER", display_name="Rookie Guy", merge_name="rookieguy",
+        position="WR", birthdate=date(2004, 1, 1),
+    )
+    assert a == b
+
+
+def test_same_name_different_position_gets_different_uid(cfg):
+    """Josh Allen QB BUF and Josh Allen LB JAX are different people."""
+    reg = Registry.load(cfg)
+    qb = reg.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF",
+    )
+    lb = reg.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="LB", team_abbr="JAX",
+    )
+    assert qb != lb
+
+
+def test_dst_natural_key_is_team_abbr(cfg):
+    reg = Registry.load(cfg)
+    a = reg.get_or_assign(kind="DST", display_name="New York Giants", team_abbr="NYG")
+    b = reg.get_or_assign(kind="DST", display_name="NY Giants", team_abbr="NYG")
+    assert a == b
+
+
+def test_round_trip_through_csv(cfg):
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857")
+    reg.save(cfg)
+
+    reloaded = Registry.load(cfg)
+    assert reloaded.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857"
+    ) == uid
+    assert len(reloaded.entries) == 1
+
+
+def test_assignment_is_idempotent_across_runs(cfg):
+    """Resolving twice must produce a byte-identical registry (exit criterion 6)."""
+    names = [("Josh Allen", "00-0034857"), ("Ja'Marr Chase", "00-0036900")]
+
+    reg = Registry.load(cfg)
+    for name, gsis in names:
+        reg.get_or_assign(kind="PLAYER", display_name=name, gsis_id=gsis)
+    reg.save(cfg)
+    first = (cfg.registry_dir / "player_registry.csv").read_bytes()
+
+    reg2 = Registry.load(cfg)
+    for name, gsis in names:
+        reg2.get_or_assign(kind="PLAYER", display_name=name, gsis_id=gsis)
+    reg2.save(cfg)
+    second = (cfg.registry_dir / "player_registry.csv").read_bytes()
+
+    assert first == second
+
+
+def test_seed_dst_entries_creates_all_32(cfg):
+    reg = Registry.load(cfg)
+    seed_dst_entries(reg, now=datetime(2026, 8, 18, tzinfo=timezone.utc))
+    assert sum(1 for e in reg.entries if e.kind == "DST") == 32
+
+
+def test_seed_dst_entries_is_idempotent(cfg):
+    reg = Registry.load(cfg)
+    seed_dst_entries(reg)
+    seed_dst_entries(reg)
+    assert sum(1 for e in reg.entries if e.kind == "DST") == 32
+
+
+def test_uid_never_reused_after_row_removed_from_persisted_csv(cfg):
+    """A retired/removed row must not free up its uid for reuse.
+
+    Registry.load(cfg)/save(cfg) are the only supported entry points, so this
+    exercises the invariant the way a real run would hit it: assign three
+    uids, persist, then simulate an out-of-band edit that drops a row from
+    the CSV (e.g. manual cleanup) before the next load. The next assignment
+    must still come after the highest uid ever handed out, not fill the gap.
+    """
+    reg = Registry.load(cfg)
+    a = reg.get_or_assign(kind="PLAYER", display_name="A", gsis_id="1")
+    b = reg.get_or_assign(kind="PLAYER", display_name="B", gsis_id="2")
+    c = reg.get_or_assign(kind="PLAYER", display_name="C", gsis_id="3")
+    assert (a, b, c) == ("p00001", "p00002", "p00003")
+    reg.save(cfg)
+
+    path = cfg.registry_dir / "player_registry.csv"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = [line for line in lines if not line.startswith("p00003,")]
+    path.write_text("".join(lines), encoding="utf-8")
+
+    reg2 = Registry.load(cfg)
+    assert [e.player_uid for e in reg2.entries] == ["p00001", "p00002"]
+    d = reg2.get_or_assign(kind="PLAYER", display_name="D", gsis_id="4")
+    assert d == "p00004"
