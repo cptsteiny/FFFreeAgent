@@ -195,3 +195,142 @@ def test_valid_player_and_dst_still_idempotent(cfg):
     b1 = reg.get_or_assign(kind="DST", display_name="Chicago Bears", team_abbr="CHI")
     b2 = reg.get_or_assign(kind="DST", display_name="Chicago Bears", team_abbr="CHI")
     assert b1 == b2
+
+
+# --- Sentinel-row high-water mark (replaces the hidden sidecar file) ---
+
+
+def test_sentinel_round_trip_not_exposed_as_entry(cfg):
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857")
+    reg.save(cfg)
+
+    reloaded = Registry.load(cfg)
+    assert reloaded.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857"
+    ) == uid
+    assert "p00000" not in reloaded.by_uid
+    assert "p00000" not in [e.player_uid for e in reloaded.entries]
+    assert len(reloaded.entries) == 1
+
+
+def test_uid_never_reused_after_row_removed_with_sentinel_present(cfg):
+    """Same invariant as the sidecar-era test, but the high-water mark now
+    lives in the sentinel row rather than a separate dotfile."""
+    reg = Registry.load(cfg)
+    a = reg.get_or_assign(kind="PLAYER", display_name="A", gsis_id="1")
+    b = reg.get_or_assign(kind="PLAYER", display_name="B", gsis_id="2")
+    c = reg.get_or_assign(kind="PLAYER", display_name="C", gsis_id="3")
+    assert (a, b, c) == ("p00001", "p00002", "p00003")
+    reg.save(cfg)
+
+    path = cfg.registry_dir / "player_registry.csv"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    lines = [line for line in lines if not line.startswith("p00003,")]
+    path.write_text("".join(lines), encoding="utf-8")
+
+    reg2 = Registry.load(cfg)
+    assert [e.player_uid for e in reg2.entries] == ["p00001", "p00002"]
+    d = reg2.get_or_assign(kind="PLAYER", display_name="D", gsis_id="4")
+    assert d == "p00004"
+
+
+def test_old_sidecar_migrates_into_sentinel_and_is_deleted(cfg):
+    """An old sidecar with a value higher than the CSV max must be honored
+    once, then save() must stop writing it and remove it from disk."""
+    reg = Registry.load(cfg)
+    reg.get_or_assign(kind="PLAYER", display_name="A", gsis_id="1")
+    reg.save(cfg)
+
+    hwm_path = cfg.registry_dir / ".player_registry_next_uid"
+    hwm_path.write_text("50\n", encoding="utf-8")
+
+    reg2 = Registry.load(cfg)
+    assert hwm_path.exists()  # still present pre-save (migration read only)
+    next_uid = reg2.get_or_assign(kind="PLAYER", display_name="B", gsis_id="2")
+    assert next_uid == "p00051"
+
+    reg2.save(cfg)
+    assert not hwm_path.exists(), "save() must delete the legacy sidecar"
+
+    reg3 = Registry.load(cfg)
+    next_uid2 = reg3.get_or_assign(kind="PLAYER", display_name="C", gsis_id="3")
+    assert next_uid2 == "p00052"
+
+
+def test_corrupt_sentinel_falls_back_to_csv_max_and_warns(cfg):
+    reg = Registry.load(cfg)
+    reg.get_or_assign(kind="PLAYER", display_name="A", gsis_id="1")
+    reg.save(cfg)
+
+    path = cfg.registry_dir / "player_registry.csv"
+    text = path.read_text(encoding="utf-8")
+    # Corrupt the sentinel's high-water-mark column directly on disk.
+    lines = text.splitlines(keepends=True)
+    header = lines[0]
+    cols = header.strip().split(",")
+    hwm_col = cols.index("display_name")
+    corrupted = []
+    for line in lines:
+        if line.startswith("p00000,"):
+            fields_ = line.rstrip("\n").split(",")
+            fields_[hwm_col] = "not-a-number"
+            corrupted.append(",".join(fields_) + "\n")
+        else:
+            corrupted.append(line)
+    path.write_text("".join(corrupted), encoding="utf-8")
+
+    with pytest.warns(UserWarning):
+        reg2 = Registry.load(cfg)
+
+    uid = reg2.get_or_assign(kind="PLAYER", display_name="New Guy", gsis_id="99")
+    existing_uids = {e.player_uid for e in reg2.entries if e.player_uid != uid}
+    assert uid not in existing_uids
+    assert uid == "p00002"
+
+
+def test_missing_sentinel_hand_written_csv_loads_fine(cfg):
+    path = cfg.registry_dir / "player_registry.csv"
+    cols = [
+        "player_uid", "kind", "display_name", "merge_name", "position",
+        "birthdate", "gsis_id", "mfl_id", "team_abbr", "first_seen_at",
+    ]
+    rows = [
+        ["p00001", "PLAYER", "Josh Allen", "joshallen", "QB", "", "00-0034857", "", "", ""],
+        ["p00002", "PLAYER", "Ja'Marr Chase", "jamarrchase", "WR", "", "00-0036900", "", "", ""],
+    ]
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        fh.write(",".join(cols) + "\n")
+        for row in rows:
+            fh.write(",".join(row) + "\n")
+
+    reg = Registry.load(cfg)
+    assert "p00000" not in reg.by_uid
+    assert len(reg.entries) == 2
+    uid = reg.get_or_assign(kind="PLAYER", display_name="New Guy", gsis_id="99")
+    assert uid == "p00003"
+
+
+def test_sentinel_never_matched_by_natural_key_lookup(cfg):
+    reg = Registry.load(cfg)
+    reg.get_or_assign(kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857")
+    reg.save(cfg)
+
+    reloaded = Registry.load(cfg)
+    # A brand-new player with no overlapping natural key must not resolve
+    # to the sentinel row (which would happen if it leaked into the index).
+    uid = reloaded.get_or_assign(
+        kind="PLAYER", display_name="Someone Else", gsis_id="00-9999999"
+    )
+    assert uid != "p00000"
+    assert uid == "p00002"
+
+
+def test_seed_dst_entries_still_32_after_save_load_cycle(cfg):
+    reg = Registry.load(cfg)
+    seed_dst_entries(reg, now=datetime(2026, 8, 18, tzinfo=timezone.utc))
+    reg.save(cfg)
+
+    reloaded = Registry.load(cfg)
+    assert sum(1 for e in reloaded.entries if e.kind == "DST") == 32
+    assert "p00000" not in reloaded.by_uid

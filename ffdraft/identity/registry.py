@@ -14,11 +14,21 @@ REGISTRY_FILENAME = "player_registry.csv"
 #: The only valid values for RegistryEntry.kind / get_or_assign(kind=...).
 #: Enforced exactly (no case-normalization) -- see get_or_assign.
 VALID_KINDS = frozenset({"PLAYER", "DST"})
-#: Tracks the highest uid sequence ever assigned, independent of which rows
-#: currently exist in the CSV. Without this, deleting a row (e.g. a manual
-#: data-cleanup edit) would make a stale sequence number available again and
-#: violate the "never reused" invariant -- entries are meant to be append-only,
-#: but this file defends the invariant even if that discipline is ever broken.
+#: player_uid of the reserved sentinel row that carries the high-water mark
+#: inside the registry CSV itself. _next_uid computes max(...) + 1, so the
+#: real sequence always starts at p00001 -- p00000 can never be assigned to
+#: an actual player or DST, which is what makes it safe to reserve.
+SENTINEL_UID = "p00000"
+#: kind value for the sentinel row. Deliberately outside VALID_KINDS so it
+#: can never be confused with, or pass validation as, a real entry.
+SENTINEL_KIND = "_HIGH_WATER_MARK"
+#: Legacy sidecar filename. No longer written by save() -- the high-water
+#: mark now lives in the sentinel row inside the CSV so the two-file problem
+#: (CSV and dotfile having to travel together) goes away. Still consulted by
+#: load() for one release as a migration path: if an old checkout has this
+#: file and no sentinel row yet (or a lower value than the sentinel), its
+#: value is honored on load, and save() deletes it once written back out
+#: via the sentinel.
 NEXT_UID_FILENAME = ".player_registry_next_uid"
 
 NaturalKey = tuple[str, ...]
@@ -98,24 +108,42 @@ class Registry:
     def load(cls, cfg: Config) -> "Registry":
         path = cfg.registry_dir / REGISTRY_FILENAME
         hwm_path = cfg.registry_dir / NEXT_UID_FILENAME
-        high_water_mark = 0
+
+        sidecar_hwm = 0
         if hwm_path.exists():
             text = hwm_path.read_text(encoding="utf-8").strip()
             if text:
                 try:
-                    high_water_mark = int(text)
+                    sidecar_hwm = int(text)
                 except ValueError:
                     warnings.warn(
                         f"Ignoring corrupt {NEXT_UID_FILENAME} sidecar (not an integer: "
                         f"{text!r}); falling back to the CSV-derived max uid.",
                         stacklevel=2,
                     )
-                    high_water_mark = 0
+                    sidecar_hwm = 0
+
         if not path.exists():
-            return cls([], high_water_mark=high_water_mark)
+            return cls([], high_water_mark=sidecar_hwm)
+
         entries: list[RegistryEntry] = []
+        sentinel_hwm = 0
         with path.open(newline="", encoding="utf-8") as fh:
             for row in csv.DictReader(fh):
+                if row["player_uid"] == SENTINEL_UID:
+                    text = (row["display_name"] or "").strip()
+                    if text:
+                        try:
+                            sentinel_hwm = int(text)
+                        except ValueError:
+                            warnings.warn(
+                                f"Ignoring corrupt {SENTINEL_UID} sentinel row (high-water "
+                                f"mark not an integer: {text!r}); falling back to the "
+                                "CSV-derived max uid.",
+                                stacklevel=2,
+                            )
+                            sentinel_hwm = 0
+                    continue
                 entries.append(
                     RegistryEntry(
                         player_uid=row["player_uid"],
@@ -133,24 +161,47 @@ class Registry:
                         ),
                     )
                 )
+        high_water_mark = max(sidecar_hwm, sentinel_hwm)
         return cls(entries, high_water_mark=high_water_mark)
 
     def save(self, cfg: Config) -> None:
-        """Write sorted by uid so the diff is stable and reviewable."""
+        """Write sorted by uid so the diff is stable and reviewable.
+
+        The high-water mark travels as a reserved sentinel row (player_uid
+        p00000) inside this same file rather than a separate sidecar, so a
+        `git add player_registry.csv` can never leave the invariant behind.
+        """
         path = cfg.registry_dir / REGISTRY_FILENAME
         cols = [f.name for f in fields(RegistryEntry)]
         rows = sorted(self.entries, key=lambda e: e.player_uid)
         with path.open("w", newline="", encoding="utf-8") as fh:
             writer = csv.DictWriter(fh, fieldnames=cols, lineterminator="\n")
             writer.writeheader()
+            sentinel = {
+                "player_uid": SENTINEL_UID,
+                "kind": SENTINEL_KIND,
+                "display_name": str(self._high_water_mark),
+                "merge_name": "",
+                "position": "",
+                "birthdate": "",
+                "gsis_id": "",
+                "mfl_id": "",
+                "team_abbr": "",
+                "first_seen_at": "",
+            }
+            writer.writerow(sentinel)
             for e in rows:
                 d = asdict(e)
                 d["birthdate"] = e.birthdate.isoformat() if e.birthdate else ""
                 d["first_seen_at"] = e.first_seen_at.isoformat() if e.first_seen_at else ""
                 writer.writerow({k: ("" if v is None else v) for k, v in d.items()})
 
+        # Migration cleanup: the sentinel row above is now the sole source of
+        # truth, so the legacy sidecar (if any) is removed rather than kept
+        # in sync -- otherwise the two-file problem this change fixes would
+        # simply persist for anyone who already has one on disk.
         hwm_path = cfg.registry_dir / NEXT_UID_FILENAME
-        hwm_path.write_text(f"{self._high_water_mark}\n", encoding="utf-8")
+        hwm_path.unlink(missing_ok=True)
 
     def _next_uid(self) -> str:
         self._high_water_mark = max(self._high_water_mark, self._max_entry_seq()) + 1
