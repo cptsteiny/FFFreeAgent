@@ -644,3 +644,32 @@ def test_write_resolution_log_persists_decisions(cfg):
     assert len(rows) == 2
     assert rows[0] == ("yahoo", "1", "p00001", "exact", "resolved", None, None)
     assert rows[1] == ("espn", "9", None, "fuzzy", "ambiguous", "p00002", 91.0)
+
+
+def test_exact_match_team_matching_multiple_candidates_is_ambiguous(cfg):
+    """Team can match more than one candidate, and that must still fail closed.
+
+    Registry identity keys a PLAYER on (merge_name, position, birthdate) -- team is
+    deliberately NOT part of it, since players change teams. So two distinct players
+    can legitimately share merge_name + position + team_abbr while differing on
+    birthdate, leaving team unable to discriminate. Nothing covered this case.
+    """
+    r = Registry.load(cfg)
+    first = r.get_or_assign(
+        kind="PLAYER", display_name="Mike Williams", position="WR",
+        team_abbr="NYJ", birthdate=date(1994, 10, 4),
+    )
+    second = r.get_or_assign(
+        kind="PLAYER", display_name="Mike Williams", position="WR",
+        team_abbr="NYJ", birthdate=date(1984, 8, 10),
+    )
+    assert first != second
+
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Mike Williams",
+        "merge_name": "mikewilliams", "position": "WR", "team_abbr": "NYJ",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+    assert d.runner_up_uid in {first, second}
