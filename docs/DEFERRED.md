@@ -52,7 +52,7 @@ None of these is a defect today. Each is a latent trap.
 
 | # | Item | Status |
 |---|---|---|
-| 4.1 | **`conftest`'s `cfg` fixture copies the repo's real `data/registry/*.csv` into every test's temp dir**, reversing its own "never touches the real data dir" docstring. Couples *all* `cfg`-using tests to live CSV contents — a future CSV edit could break distant, unrelated tests with no obvious causal link. Plan-mandated. | open |
+| 4.1 | ~~`conftest`'s `cfg` fixture copies every `data/registry/*.csv`~~ **FIXED (`1dde2f7`).** This predicted failure actually happened: one `ffdraft identity resolve` run wrote a real `player_registry.csv` with 32 seeded DSTs into the working tree, and 10 unrelated tests failed. The fixture now copies only the hand-maintained lookup tables (`teams.csv`, `aliases.csv`, `manual_overrides.csv`); `player_registry.csv` is generated state and stays out. It remains git-tracked on purpose — git-visible uid assignments are the design's audit trail (§4.4.1). | fixed |
 | 4.2 | **Config env-var tests set/unset only the vars they assert on.** An ambient shell var for the other three `Config` fields could flow in. Unasserted today, so it cannot cause a false pass; a shared fixture clearing all four would harden it. | open |
 | 4.3 | **`TABLES` and `SCHEMA_SQL` are two independent literals** with no single source of truth. The `SHOW TABLES` set-equality test catches drift, so this is not toothless — but nothing prevents editing one without the other. | open |
 
@@ -64,6 +64,7 @@ None of these is a defect today. Each is a latent trap.
 | 5.2 | **`teams.csv` lacks `STL`** (pre-2016 Rams), so `STL` passes through unmapped. Irrelevant for 2026 draft players; matters only for historical backtest data in a later phase. | open |
 | 5.3 | **Registry sentinel degradation is inconsistent.** A non-numeric high-water-mark value warns; a blank or missing one silently resets to 0. Both are safe — `__init__` backstops with `max(hwm, _max_entry_seq())` — so no uid can ever be reused. | open |
 | 5.4 | **`Retry-After` clamping is silent to the caller.** The hourly-cap block logs a warning, but a server asking for 86400s and being clamped to 120s logs nothing. Asymmetric observability. | open |
+| 5.5 | **An unwritable `data/` parent directory raises a raw `PermissionError`.** `load_config()` calls `data_dir.mkdir()` before `_ctx()`'s error handling starts, so this one failure shape still reaches the user as a traceback. Every other DB-open failure (corrupt file, directory in the file's place, file locked by another process, ACL deny-write) is handled with a readable message. | open |
 
 ## 6. Accepted trade-offs
 
