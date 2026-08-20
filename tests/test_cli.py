@@ -1,3 +1,5 @@
+import types
+import duckdb
 import pytest
 from typer.testing import CliRunner
 
@@ -245,3 +247,59 @@ def test_a_corrupt_database_fails_readably(tmp_path, monkeypatch):
     assert result.exit_code == 1
     assert "Cannot open the database" in result.stdout
     assert "rebuildable cache" in result.stdout
+
+
+class _ExpiredBundle:
+    granted_scope = "fspt-r"
+
+    def is_expired(self):
+        return True
+
+
+class _FakeTokenStore:
+    def __init__(self, cfg):
+        pass
+
+    def load(self):
+        return _ExpiredBundle()
+
+
+def test_doctor_treats_an_expired_token_as_blocking(monkeypatch, tmp_path):
+    """expired=True followed by "All checks passed" is the preflight's worst lie.
+
+    doctor printed the expiry as a status line and exited 0, so a draft-day run
+    would report ready while the first live Yahoo call fails on the expired
+    token -- exactly what exit criterion 5 exists to prevent.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("YAHOO_CLIENT_ID", "x")
+    monkeypatch.setenv("YAHOO_CLIENT_SECRET", "y")
+    (tmp_path / "league.toml").write_text("", encoding="utf-8")
+
+    fake_oauth = types.SimpleNamespace(has_write_scope=lambda b: False)
+    monkeypatch.setattr(cli, "_yahoo_auth_modules", lambda: (fake_oauth, _FakeTokenStore))
+
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1, result.stdout
+    assert "expired=True" in result.stdout
+    assert "All checks passed" not in result.stdout
+    assert "token expired" in result.stdout
+
+
+def test_a_schema_bug_is_not_reported_as_a_corrupt_file(monkeypatch, tmp_path):
+    """A bug in our own DDL must not tell the operator to delete a healthy DB.
+
+    _ctx() briefly wrapped both connect() and apply_schema() in `except
+    Exception`, so a ParserException from bad DDL printed the corrupt-file
+    message and advised delete-and-rerun -- a loop that cannot fix a code bug.
+    """
+    monkeypatch.chdir(tmp_path)
+
+    def boom(con):
+        raise duckdb.ParserException("syntax error at or near 'NOT NUL'")
+
+    monkeypatch.setattr(cli.db, "apply_schema", boom)
+
+    result = runner.invoke(app, ["doctor"])
+    assert "rebuildable cache" not in result.stdout
+    assert isinstance(result.exception, duckdb.ParserException)

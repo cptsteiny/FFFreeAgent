@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import uuid
 
+import duckdb
 import typer
 
 from ffdraft.config import load_config
@@ -48,11 +49,15 @@ def _ctx():
     cfg = load_config()
     try:
         con = db.connect(cfg)
-        db.apply_schema(con)
-    except Exception as exc:
+    except duckdb.IOException as exc:
         # A corrupt or unreadable cache file otherwise dumps a raw traceback from
         # every command, doctor included -- the opposite of a preflight. The DB is
         # only a cache (Parquet snapshots are truth), so say so and name the file.
+        #
+        # Scoped to connect() and to IOException on purpose: a ParserException out
+        # of apply_schema() is a bug in our own DDL, not a damaged file, and
+        # telling someone to delete a healthy database to fix a code bug sends
+        # them round a loop that cannot work.
         typer.echo(f"Cannot open the database at {cfg.db_path}:")
         typer.echo(f"  {type(exc).__name__}: {exc}")
         typer.echo(
@@ -60,6 +65,7 @@ def _ctx():
             " recreate it from the Parquet snapshots."
         )
         raise typer.Exit(1) from exc
+    db.apply_schema(con)
     # Retention runs on every invocation so the 24h rule holds without anyone remembering it.
     retention.purge_expired(cfg, con)
     return cfg, con
@@ -294,8 +300,15 @@ def doctor() -> None:
                 typer.echo("  token                  MISSING (run `ffdraft auth login`)")
                 problems.append("token")
             else:
-                typer.echo(f"  token                  expired={bundle.is_expired()} "
+                expired = bundle.is_expired()
+                typer.echo(f"  token                  expired={expired} "
                            f"scope={bundle.granted_scope or '(none)'}")
+                if expired:
+                    # An expired token is a blocking problem, not a status line.
+                    # Printing expired=True and then "All checks passed" is the
+                    # exact false-positive a preflight exists to prevent: the
+                    # first live Yahoo call would fail minutes into the draft.
+                    problems.append("token expired (run `ffdraft auth login`)")
 
             # Only gate on league.toml once the Yahoo modules actually exist.
             # `league pull` is the only way to create it, so flagging it while
