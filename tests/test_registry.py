@@ -1,5 +1,7 @@
 from datetime import date, datetime, timezone
 
+import pytest
+
 from ffdraft.identity.registry import Registry, seed_dst_entries
 
 
@@ -127,3 +129,69 @@ def test_uid_never_reused_after_row_removed_from_persisted_csv(cfg):
     assert [e.player_uid for e in reg2.entries] == ["p00001", "p00002"]
     d = reg2.get_or_assign(kind="PLAYER", display_name="D", gsis_id="4")
     assert d == "p00004"
+
+
+def test_dst_without_team_abbr_raises(cfg):
+    """A DST with no usable team_abbr must never be allowed to form the
+    degenerate ('dst', '') key -- that's how two different teams' defenses
+    silently merge into one identity."""
+    reg = Registry.load(cfg)
+    with pytest.raises(ValueError):
+        reg.get_or_assign(kind="DST", display_name="Chicago Bears")
+
+
+def test_dst_without_team_abbr_never_merges_across_calls(cfg):
+    reg = Registry.load(cfg)
+    with pytest.raises(ValueError):
+        reg.get_or_assign(kind="DST", display_name="Chicago Bears")
+    with pytest.raises(ValueError):
+        reg.get_or_assign(kind="DST", display_name="Green Bay Packers")
+    assert len(reg.entries) == 0
+
+
+@pytest.mark.parametrize("bad_team_abbr", ["", "   "])
+def test_dst_with_blank_team_abbr_raises(cfg, bad_team_abbr):
+    reg = Registry.load(cfg)
+    with pytest.raises(ValueError):
+        reg.get_or_assign(kind="DST", display_name="Chicago Bears", team_abbr=bad_team_abbr)
+
+
+@pytest.mark.parametrize("bad_kind", ["player", "Player", "dst", "COACH"])
+def test_invalid_kind_raises(cfg, bad_kind):
+    reg = Registry.load(cfg)
+    with pytest.raises(ValueError):
+        reg.get_or_assign(kind=bad_kind, display_name="Someone", team_abbr="CHI")
+
+
+def test_corrupt_sidecar_falls_back_to_csv_max_and_warns(cfg):
+    hwm_path = cfg.registry_dir / ".player_registry_next_uid"
+    hwm_path.write_text("garbage", encoding="utf-8")
+
+    with pytest.warns(UserWarning):
+        reg = Registry.load(cfg)
+
+    uid = reg.get_or_assign(kind="PLAYER", display_name="New Guy", gsis_id="99")
+    # Must still never reuse a uid already present in the seeded CSV fixture.
+    existing_uids = {e.player_uid for e in reg.entries if e.player_uid != uid}
+    assert uid not in existing_uids
+
+
+def test_empty_sidecar_still_loads_correctly(cfg):
+    hwm_path = cfg.registry_dir / ".player_registry_next_uid"
+    hwm_path.write_text("", encoding="utf-8")
+
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(kind="PLAYER", display_name="Someone New", gsis_id="12345")
+    assert uid.startswith("p")
+
+
+def test_valid_player_and_dst_still_idempotent(cfg):
+    """Proof the new validation doesn't break the happy path."""
+    reg = Registry.load(cfg)
+    a1 = reg.get_or_assign(kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857")
+    a2 = reg.get_or_assign(kind="PLAYER", display_name="Josh Allen", gsis_id="00-0034857")
+    assert a1 == a2
+
+    b1 = reg.get_or_assign(kind="DST", display_name="Chicago Bears", team_abbr="CHI")
+    b2 = reg.get_or_assign(kind="DST", display_name="Chicago Bears", team_abbr="CHI")
+    assert b1 == b2

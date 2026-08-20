@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import csv
+import warnings
 from dataclasses import asdict, dataclass, fields
 from datetime import date, datetime, timezone
 
@@ -10,6 +11,9 @@ from ffdraft.identity.dst import DST_TEAMS
 from ffdraft.identity.normalize import merge_name as _merge_name
 
 REGISTRY_FILENAME = "player_registry.csv"
+#: The only valid values for RegistryEntry.kind / get_or_assign(kind=...).
+#: Enforced exactly (no case-normalization) -- see get_or_assign.
+VALID_KINDS = frozenset({"PLAYER", "DST"})
 #: Tracks the highest uid sequence ever assigned, independent of which rows
 #: currently exist in the CSV. Without this, deleting a row (e.g. a manual
 #: data-cleanup edit) would make a stale sequence number available again and
@@ -45,7 +49,13 @@ def _natural_keys(
 ) -> list[NaturalKey]:
     """Candidate identity keys, most authoritative first."""
     if kind == "DST":
-        return [("dst", (team_abbr or "").upper())]
+        abbr = (team_abbr or "").strip().upper()
+        if not abbr:
+            raise ValueError(
+                "DST requires a non-blank team_abbr -- without one, distinct "
+                "teams' defenses would silently merge into one identity"
+            )
+        return [("dst", abbr)]
     keys: list[NaturalKey] = []
     if gsis_id:
         keys.append(("gsis", gsis_id))
@@ -92,7 +102,15 @@ class Registry:
         if hwm_path.exists():
             text = hwm_path.read_text(encoding="utf-8").strip()
             if text:
-                high_water_mark = int(text)
+                try:
+                    high_water_mark = int(text)
+                except ValueError:
+                    warnings.warn(
+                        f"Ignoring corrupt {NEXT_UID_FILENAME} sidecar (not an integer: "
+                        f"{text!r}); falling back to the CSV-derived max uid.",
+                        stacklevel=2,
+                    )
+                    high_water_mark = 0
         if not path.exists():
             return cls([], high_water_mark=high_water_mark)
         entries: list[RegistryEntry] = []
@@ -151,6 +169,13 @@ class Registry:
         team_abbr: str | None = None,
         now: datetime | None = None,
     ) -> str:
+        if kind not in VALID_KINDS:
+            raise ValueError(
+                f"kind must be one of {sorted(VALID_KINDS)!r} (exact case), got {kind!r}. "
+                "Mis-cased or unknown kinds are rejected rather than normalized, since "
+                "silently accepting them would mask the same caller bug and previously "
+                "produced duplicate uids for the same identity."
+            )
         if merge_name is None and kind == "PLAYER":
             merge_name = _merge_name(display_name)
 
