@@ -1,0 +1,213 @@
+"""FantasyPros adapter. Provides crosswalk ids AND the only ADP source in Phase 0.
+
+Two endpoints, two different id key names and no shared `adp` field between
+them:
+
+`/nfl/players` player records: player_id (int), player_name, short_name,
+first_name, last_name, reverse_name, position_id (str), positions (list),
+team_id (str), filename, sportsdata_player_id, rank_ecr, rank_adp,
+rank_ecr_ppr, rank_adp_ppr, rank_ecr_half, birthdate, birthdatetime.
+
+`/nfl/{season}/consensus-rankings` player records: player_id (int),
+player_name, sportsdata_id, player_team_id (str), player_position_id,
+player_positions, player_short_name, player_eligibility,
+player_yahoo_positions, player_page_url, player_filename, player_yahoo_id,
+cbs_player_id, player_bye_week, player_owned_avg, player_owned_espn,
+player_owned_yahoo, player_ecr_delta, rank_ecr, rank_min, rank_max, rank_ave,
+rank_std, pos_rank, tier.
+
+Note the field-name differences: `team_id` vs `player_team_id`, `position_id`
+vs `player_position_id`. The two payloads are never assumed to line up.
+
+BINDING DECISION (project owner): the consensus-rankings payload carries no
+`adp` field at all. `rankings_to_adp` joins `rank_adp_ppr` in from the
+`/nfl/players` payload on `player_id` (cast to string, as every other
+adapter does), keeping the plan's output column names verbatim -- `adp` is
+never an alias of `rank_ecr` (a different metric). Following the Task 8
+`espn.to_records(payload, pro_teams)` precedent, the players payload is a
+REQUIRED second argument to `rankings_to_adp`, not optional: an optional
+lookup that silently defaults produces wrong-but-unflagged data.
+"""
+from __future__ import annotations
+
+import httpx
+import polars as pl
+
+from ffdraft.data.ratelimit import RateLimiter, request_with_backoff
+from ffdraft.data.sources.nflverse import SEED_COLUMNS
+from ffdraft.identity.dst import lookup_dst
+from ffdraft.identity.normalize import merge_name, normalize_position, normalize_team
+
+BASE = "https://api.fantasypros.com/public/v2/json"
+
+ADP_COLUMNS = [
+    "fantasypros_id", "display_name", "merge_name", "position", "team_abbr",
+    "adp", "ecr", "tier",
+]
+
+
+def _get(client, url, api_key, *, limiter, con, params=None) -> httpx.Response:
+    return request_with_backoff(
+        client, "GET", url, limiter=limiter, con=con, source="fantasypros",
+        headers={"x-api-key": api_key}, params=params or {},
+    )
+
+
+def fetch_players(
+    client: httpx.Client, api_key: str, *, limiter: RateLimiter, con=None
+) -> tuple[dict, bytes]:
+    resp = _get(client, f"{BASE}/nfl/players", api_key, limiter=limiter, con=con)
+    return resp.json(), resp.content
+
+
+def fetch_consensus_rankings(
+    client: httpx.Client,
+    api_key: str,
+    season: int,
+    *,
+    limiter: RateLimiter,
+    con=None,
+    position: str = "ALL",
+    scoring: str = "PPR",
+) -> tuple[dict, bytes]:
+    resp = _get(
+        client, f"{BASE}/nfl/{season}/consensus-rankings", api_key,
+        limiter=limiter, con=con,
+        params={"position": position, "scoring": scoring, "type": "draft"},
+    )
+    return resp.json(), resp.content
+
+
+def _entries(payload) -> list[dict]:
+    if isinstance(payload, list):
+        return [p for p in payload if isinstance(p, dict)]
+    if isinstance(payload, dict):
+        value = payload.get("players")
+        if isinstance(value, list):
+            return [p for p in value if isinstance(p, dict)]
+    return []
+
+
+def _id_str(v) -> str | None:
+    """Stringify an id, avoiding float-artifact strings like '12345.0'."""
+    if v is None or v == "":
+        return None
+    if isinstance(v, float):
+        v = int(v)
+    s = str(v).strip()
+    return s or None
+
+
+def players_to_records(payload) -> pl.DataFrame:
+    rows = []
+    for p in _entries(payload):
+        pid = p.get("player_id")
+        name = p.get("player_name") or ""
+        if pid is None or not name:
+            continue
+
+        position = normalize_position(str(p.get("position_id") or ""))
+        team_abbr = normalize_team(str(p.get("team_id") or ""))
+
+        display_name = name
+        if position == "DST":
+            dst = lookup_dst(team_abbr) or lookup_dst(name)
+            if dst is not None:
+                display_name = dst.display_name
+                team_abbr = dst.team_abbr
+
+        rows.append(
+            {
+                "source_player_id": str(pid),
+                "display_name": display_name,
+                "merge_name": merge_name(display_name),
+                "position": position,
+                "team_abbr": team_abbr,
+                "birthdate": p.get("birthdate") or None,
+                "gsis_id": None,
+                "mfl_id": None,
+                "yahoo_id": _id_str(p.get("yahoo_id")),
+                "sleeper_id": _id_str(p.get("sleeper_id")),
+                "espn_id": _id_str(p.get("espn_id")),
+                "fantasypros_id": str(pid),
+            }
+        )
+
+    schema = {c: pl.Utf8 for c in SEED_COLUMNS}
+    return pl.DataFrame(rows, schema=schema).select(SEED_COLUMNS)
+
+
+def _adp_by_player_id(players_payload) -> dict[str, float | None]:
+    """{player_id (str) -> rank_adp_ppr (float or None)} from /nfl/players."""
+    lookup: dict[str, float | None] = {}
+    for p in _entries(players_payload):
+        pid = p.get("player_id")
+        if pid is None:
+            continue
+        lookup[str(pid)] = _as_float(p.get("rank_adp_ppr"))
+    return lookup
+
+
+def rankings_to_adp(rankings_payload, players_payload) -> pl.DataFrame:
+    """Extract ADP-relevant fields from consensus-rankings, joining `adp` in
+    from the players payload's `rank_adp_ppr` on player_id (str-cast).
+
+    `players_payload` is required, not optional -- see module docstring.
+    A ranking row whose player_id has no match in the players payload is
+    KEPT with a null `adp` rather than dropped or defaulted: dropping would
+    silently shrink draft-relevance counts with no signal, and inventing a
+    value would violate the project's fail-closed stance on missing joins.
+    """
+    adp_lookup = _adp_by_player_id(players_payload)
+
+    rows = []
+    for p in _entries(rankings_payload):
+        pid = p.get("player_id")
+        name = p.get("player_name") or ""
+        if pid is None or not name:
+            continue
+
+        pid_str = str(pid)
+        position = normalize_position(str(p.get("player_position_id") or ""))
+        team_abbr = normalize_team(str(p.get("player_team_id") or ""))
+
+        display_name = name
+        if position == "DST":
+            dst = lookup_dst(team_abbr) or lookup_dst(name)
+            if dst is not None:
+                display_name = dst.display_name
+                team_abbr = dst.team_abbr
+
+        rows.append(
+            {
+                "fantasypros_id": pid_str,
+                "display_name": display_name,
+                "merge_name": merge_name(display_name),
+                "position": position,
+                "team_abbr": team_abbr,
+                "adp": adp_lookup.get(pid_str),
+                "ecr": _as_float(p.get("rank_ecr")),
+                "tier": _as_float(p.get("tier")),
+            }
+        )
+
+    schema = {c: (pl.Float64 if c in {"adp", "ecr", "tier"} else pl.Utf8) for c in ADP_COLUMNS}
+    return pl.DataFrame(rows, schema=schema).select(ADP_COLUMNS)
+
+
+def _as_float(v) -> float | None:
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def draft_relevant_ids(adp: pl.DataFrame, n: int) -> set[str]:
+    """Top n by ADP (nulls sort last), plus every K and DST regardless of
+    ADP (exit criterion 3: FantasyPros is Phase 0's only ADP source, so this
+    is what makes that criterion computable)."""
+    ranked = adp.filter(pl.col("adp").is_not_null()).sort("adp").head(n)
+    ids = set(ranked["fantasypros_id"].to_list())
+    kdst = adp.filter(pl.col("position").is_in(["K", "DST"]))
+    ids |= set(kdst["fantasypros_id"].to_list())
+    return ids
