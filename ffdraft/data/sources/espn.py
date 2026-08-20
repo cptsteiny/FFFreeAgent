@@ -73,8 +73,14 @@ def _id_str(v) -> str | None:
     return s or None
 
 
-def to_records(payload, pro_teams: dict[str, str] | None = None) -> pl.DataFrame:
-    pro_teams = pro_teams or {}
+def to_records(payload, pro_teams: dict[str, str]) -> pl.DataFrame:
+    """`pro_teams` is required: the ESPN payload carries no team abbreviation.
+
+    It is deliberately not optional. Defaulting to an empty mapping made a
+    forgotten argument return every skill player with an empty team_abbr and no
+    error -- the same silently-wrong-team failure this lookup exists to fix,
+    just moved to the caller. A missing argument must be a TypeError.
+    """
     rows = []
     for item in _entries(payload):
         p = item.get("player", item) if isinstance(item, dict) else {}

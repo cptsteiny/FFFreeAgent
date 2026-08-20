@@ -1,6 +1,7 @@
 import json
 
 import polars as pl
+import pytest
 
 from ffdraft.data.sources import espn, nflverse, sleeper
 
@@ -141,3 +142,39 @@ def test_sleeper_and_espn_schemas_match_nflverse(fixtures_dir):
     assert sleeper_out.schema == nflverse_out.schema
     assert espn_out.schema == nflverse_out.schema
     assert sleeper_out.schema == espn_out.schema
+
+
+def test_espn_to_records_requires_the_pro_teams_lookup(fixtures_dir):
+    """A forgotten lookup must raise, not silently yield empty teams.
+
+    The ESPN payload has no proTeamAbbreviation field, so team_abbr comes
+    entirely from the proTeamId lookup. When pro_teams defaulted to {}, calling
+    to_records(payload) returned all 170 skill players with team_abbr="" and no
+    error -- reintroducing the exact bug the lookup exists to fix, one call site
+    downstream.
+    """
+    payload = json.loads((fixtures_dir / "espn_players.json").read_text())
+    with pytest.raises(TypeError):
+        espn.to_records(payload)
+
+
+def test_sleeper_dst_resolves_without_full_name_or_team():
+    """Sleeper DEF rows carry no full_name; this row also drops `team`.
+
+    Against the captured fixture the ordinary normalize path already produces the
+    right answer, because real DEF rows have a clean `team` field -- so nothing
+    exercised the lookup_dst fallback that the adapter relies on. Stripping
+    `team` isolates that branch: only lookup_dst can recover HOU from "Texans".
+    """
+    payload = {
+        "HOU": {
+            "player_id": "HOU", "full_name": None, "first_name": None,
+            "last_name": "Texans", "position": "DEF", "team": None,
+        }
+    }
+    out = sleeper.to_records(payload)
+    assert out.height == 1
+    row = out.row(0, named=True)
+    assert row["team_abbr"] == "HOU"
+    assert row["position"] == "DST"
+    assert "Texans" in row["display_name"]
