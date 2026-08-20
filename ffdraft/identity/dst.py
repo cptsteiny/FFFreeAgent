@@ -52,8 +52,36 @@ _BY_MERGE_NAME = {merge_name(t.display_name): t for t in DST_TEAMS}
 #: Last word of each display name, e.g. "giants" -> NYG. Unique across all 32.
 _BY_NICKNAME = {merge_name(t.display_name.split()[-1]): t for t in DST_TEAMS}
 
+
+def _by_city() -> dict[str, DstTeam]:
+    """All words but the last, e.g. "chicago" -> CHI. Built with a collision
+    guard: "New York" and "Los Angeles" each name two teams, so a bare city
+    string can never uniquely resolve for those four — they're intentionally
+    left out rather than mapped to an arbitrary one of the two teams."""
+    counts: dict[str, int] = {}
+    cities: dict[str, DstTeam] = {}
+    for t in DST_TEAMS:
+        city = merge_name(" ".join(t.display_name.split()[:-1]))
+        counts[city] = counts.get(city, 0) + 1
+        cities[city] = t
+    return {city: t for city, t in cities.items() if counts[city] == 1}
+
+
+_BY_CITY = _by_city()
+
 #: Tokens sources append to a defense name; stripped before nickname lookup.
-_DST_TOKENS = ("d/st", "dst", "def", "d st", "defense", "special teams")
+#: Sorted longest-first so a token is never shadowed by one of its own prefixes
+#: (e.g. "def" is a prefix of "defense" — stripping "def" first would leave
+#: a garbage "ense" fragment behind). Sorting at module level keeps this
+#: invariant safe against future edits to the tuple, rather than relying on
+#: hand-ordering it.
+_DST_TOKENS = tuple(
+    sorted(
+        ("d/st", "dst", "def", "d st", "defense", "special teams"),
+        key=len,
+        reverse=True,
+    )
+)
 
 
 def lookup_dst(text: str) -> DstTeam | None:
@@ -74,4 +102,15 @@ def lookup_dst(text: str) -> DstTeam | None:
         return _BY_MERGE_NAME[key]
     if key in _BY_NICKNAME:
         return _BY_NICKNAME[key]
+    if key in _BY_CITY:
+        return _BY_CITY[key]
+
+    # The raw text may be an abbreviation plus a DST suffix (e.g. "NYG D/ST",
+    # "KC DST", "SF DEF"), which normalize_team() on the raw string never
+    # matches since it isn't a bare CSV key. Try the token-stripped remainder
+    # as an abbreviation too, now that the suffix tokens are gone.
+    stripped_abbr = normalize_team(stripped.strip())
+    if stripped_abbr in _BY_ABBR:
+        return _BY_ABBR[stripped_abbr]
+
     return None

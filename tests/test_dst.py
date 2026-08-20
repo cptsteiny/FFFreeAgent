@@ -42,3 +42,58 @@ def test_lookup_dst_returns_none_for_a_real_player():
 def test_every_team_resolves_from_its_own_display_name():
     for team in dst.DST_TEAMS:
         assert dst.lookup_dst(team.display_name) is team
+
+
+def test_city_nickname_defense_resolves():
+    found = dst.lookup_dst("Chicago Bears Defense")
+    assert found is not None
+    assert found.team_abbr == "CHI"
+
+
+def test_nickname_defense_resolves():
+    found = dst.lookup_dst("Bears Defense")
+    assert found is not None
+    assert found.team_abbr == "CHI"
+
+
+def test_city_defense_resolves():
+    found = dst.lookup_dst("Chicago Defense")
+    assert found is not None
+    assert found.team_abbr == "CHI"
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("NYG D/ST", "NYG"),
+        ("KC DST", "KC"),
+        ("SF DEF", "SF"),
+        ("CHI D/ST", "CHI"),
+    ],
+)
+def test_abbreviation_plus_suffix_resolves(text, expected):
+    found = dst.lookup_dst(text)
+    assert found is not None
+    assert found.team_abbr == expected
+
+
+def test_every_team_resolves_from_display_name_plus_defense_suffix():
+    for team in dst.DST_TEAMS:
+        found = dst.lookup_dst(f"{team.display_name} Defense")
+        assert found is not None, f"{team.display_name} Defense failed to resolve"
+        assert found.team_abbr == team.team_abbr
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Josh Allen",
+        "Christian McCaffrey",
+        "Saquon Barkley",
+        "Aaron Jones",
+        "Jayden Daniels",
+        "Cam Ward",
+    ],
+)
+def test_lookup_dst_returns_none_for_real_players(name):
+    assert dst.lookup_dst(name) is None
