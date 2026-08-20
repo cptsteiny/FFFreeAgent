@@ -20,6 +20,9 @@ dependencies = [
     "typer",
 ]
 
+[project.scripts]
+ffdraft = "ffdraft.cli:app"
+
 [build-system]
 requires = ["setuptools"]
 build-backend = "setuptools.build_meta"

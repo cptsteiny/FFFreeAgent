@@ -1,0 +1,294 @@
+"""ffdraft CLI. `doctor` is the pre-draft preflight and exists from day one.
+
+Tasks 12-15 (ffdraft.auth.*, the Yahoo OAuth adapter, and the league pull/show
+wiring that depends on it) are not implemented yet -- they are blocked on a
+Yahoo developer credential. Every command that needs them imports them lazily,
+inside the command function, guarded by _require_yahoo_auth()/_require_league().
+That keeps a missing `ffdraft/auth/` package from taking down commands that do
+not need it (doctor, identity resolve/review, players pull, data purge all work
+today). Once Tasks 12-15 land, the lazy imports simply start succeeding and no
+CLI code needs to change -- see the report for details.
+"""
+from __future__ import annotations
+
+import uuid
+
+import typer
+
+from ffdraft.config import load_config
+from ffdraft.data import db, retention
+from ffdraft.identity import resolve as rz
+from ffdraft.identity.normalize import load_aliases
+from ffdraft.identity.registry import Registry, seed_dst_entries
+from ffdraft.identity.review import build_review, render_review
+
+app = typer.Typer(help="Fantasy football draft agent -- Phase 0 foundations.")
+auth_app = typer.Typer(help="Yahoo authentication.")
+league_app = typer.Typer(help="League settings and scoring.")
+players_app = typer.Typer(help="Player universe pulls.")
+identity_app = typer.Typer(help="Player identity resolution.")
+data_app = typer.Typer(help="Snapshot and retention management.")
+
+app.add_typer(auth_app, name="auth")
+app.add_typer(league_app, name="league")
+app.add_typer(players_app, name="players")
+app.add_typer(identity_app, name="identity")
+app.add_typer(data_app, name="data")
+
+#: Message shown for any command that needs Tasks 12-15 (Yahoo auth / league pull),
+#: which are not implemented yet -- blocked on a Yahoo developer credential.
+_NOT_BUILT_MSG = (
+    "'{command}' needs Yahoo integration that is not built yet (Tasks 12-15 are"
+    " blocked on a Yahoo developer credential -- see docs/DEFERRED.md #1). Nothing"
+    " to run here."
+)
+
+
+def _ctx():
+    cfg = load_config()
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    # Retention runs on every invocation so the 24h rule holds without anyone remembering it.
+    retention.purge_expired(cfg, con)
+    return cfg, con
+
+
+def coverage_report(con) -> dict:
+    row = con.execute(
+        "SELECT count(*), sum(CASE WHEN outcome = 'resolved' THEN 1 ELSE 0 END)"
+        " FROM resolution_log"
+    ).fetchone()
+    total = row[0] or 0
+    resolved = row[1] or 0
+    blocking = con.execute(
+        "SELECT count(*) FROM resolution_log WHERE outcome IN ('unresolved', 'ambiguous')"
+    ).fetchone()[0]
+    return {
+        "total": total,
+        "resolved": resolved,
+        "pct": (resolved / total * 100) if total else 0.0,
+        "blocking": blocking,
+    }
+
+
+def _yahoo_auth_modules():
+    """Lazily import the Task 12/13 modules. Returns None if they don't exist yet.
+
+    Imported inside the function (not at module scope) so that a missing
+    ffdraft/auth/ package cannot break commands that never touch Yahoo, such as
+    `doctor` or `identity review`. Once Tasks 12-15 land, this import starts
+    succeeding automatically -- no caller needs to change.
+    """
+    try:
+        from ffdraft.auth import yahoo_oauth as yo
+        from ffdraft.auth.token_store import TokenStore
+    except ModuleNotFoundError:
+        return None
+    return yo, TokenStore
+
+
+def _fail_not_built(command: str) -> None:
+    typer.echo(_NOT_BUILT_MSG.format(command=command))
+    raise typer.Exit(1)
+
+
+@auth_app.command("login")
+def auth_login() -> None:
+    """Run the oob flow: open the consent page, then paste the code back."""
+    modules = _yahoo_auth_modules()
+    if modules is None:
+        _fail_not_built("auth login")
+    yo, TokenStore = modules
+
+    import secrets
+    import webbrowser
+
+    import httpx
+
+    cfg, _ = _ctx()
+    if not cfg.yahoo_client_id or not cfg.yahoo_client_secret:
+        typer.echo("YAHOO_CLIENT_ID / YAHOO_CLIENT_SECRET missing from .env")
+        raise typer.Exit(1)
+
+    state = secrets.token_urlsafe(16)
+    url = yo.build_authorize_url(cfg.yahoo_client_id, state)
+    typer.echo(f"Opening:\n  {url}\n")
+    webbrowser.open(url)
+    code = typer.prompt("Paste the authorization code Yahoo displayed").strip()
+
+    with httpx.Client() as client:
+        bundle = yo.exchange_code(cfg.yahoo_client_id, cfg.yahoo_client_secret, code, client=client)
+    TokenStore(cfg).save(bundle)
+
+    typer.echo(f"Saved. Granted scope: {bundle.granted_scope or '(none reported)'}")
+    typer.echo(f"Write scope granted: {yo.has_write_scope(bundle)}")
+
+
+@auth_app.command("status")
+def auth_status() -> None:
+    """Token validity, expiry, and the granted scope (the Phase 6 scope probe)."""
+    modules = _yahoo_auth_modules()
+    if modules is None:
+        _fail_not_built("auth status")
+    yo, TokenStore = modules
+
+    cfg, _ = _ctx()
+    bundle = TokenStore(cfg).load()
+    if bundle is None:
+        typer.echo("no stored token -- run `ffdraft auth login`")
+        raise typer.Exit(1)
+    typer.echo(f"expired:      {bundle.is_expired()}")
+    typer.echo(f"granted_scope: {bundle.granted_scope or '(none reported)'}")
+    typer.echo(f"write_scope:   {yo.has_write_scope(bundle)}")
+
+
+@league_app.command("pull")
+def league_pull() -> None:
+    """Pull league settings and scoring rules from Yahoo into league.toml."""
+    modules = _yahoo_auth_modules()
+    if modules is None:
+        _fail_not_built("league pull")
+    # No further implementation exists yet -- Task 14/15 build the Yahoo league
+    # adapter and league.toml writer. This is reached only once those modules
+    # are importable, at which point this shell needs real wiring.
+    _fail_not_built("league pull")
+
+
+@league_app.command("show")
+def league_show() -> None:
+    """Print this league's exact scoring rules (exit criterion 2)."""
+    cfg, _ = _ctx()
+    if not cfg.league_toml.exists():
+        typer.echo("league.toml not found -- run `ffdraft league pull` first")
+        raise typer.Exit(1)
+    typer.echo(cfg.league_toml.read_text(encoding="utf-8"))
+
+
+@players_app.command("pull")
+def players_pull() -> None:
+    """Pull every configured player-universe source into a snapshot.
+
+    Deliberately a thin shell (see docs/DEFERRED.md #3.1): full wiring -- calling
+    each adapter's fetch/to_records, writing snapshots, loading player_attributes
+    -- lands after Task 17 once captured fixtures confirm real payload shapes.
+    """
+    _ctx()
+    typer.echo(
+        "players pull is not wired yet (docs/DEFERRED.md #3.1) -- "
+        "no sources were pulled."
+    )
+
+
+@identity_app.command("resolve")
+def identity_resolve() -> None:
+    """Build player_xref from every configured source and log every decision.
+
+    Deliberately a thin shell (see docs/DEFERRED.md #3.2): it prepares the
+    registry and overrides but does not yet read snapshots or call
+    rz.resolve_source per source. Full wiring lands after Task 17.
+    """
+    cfg, con = _ctx()
+    reg = Registry.load(cfg)
+    seed_dst_entries(reg)
+    reg.save(cfg)
+
+    aliases = load_aliases(cfg)
+    overrides = rz.load_overrides(cfg)
+    run_id = str(uuid.uuid4())
+    typer.echo(f"run_id={run_id} registry={len(reg.entries)} overrides={len(overrides)}")
+    typer.echo("Pull sources with `ffdraft players pull`, then re-run to resolve.")
+    _ = aliases
+
+
+@identity_app.command("review")
+def identity_review() -> None:
+    """The review list: blocking, ambiguous, low-confidence, informational."""
+    _, con = _ctx()
+    rows = con.execute(
+        "SELECT source, source_player_id, source_name, chosen_uid, method, confidence,"
+        " runner_up_uid, runner_up_score, outcome FROM resolution_log"
+    ).fetchall()
+    decisions = [
+        rz.Decision(source=r[0], source_player_id=r[1], source_name=r[2], chosen_uid=r[3],
+                    method=r[4], confidence=r[5], runner_up_uid=r[6], runner_up_score=r[7],
+                    outcome=r[8])
+        for r in rows
+    ]
+    typer.echo(render_review(build_review(decisions)))
+
+
+@data_app.command("purge")
+def data_purge() -> None:
+    """Apply the retention policy (design 4.8). Also runs on every invocation."""
+    cfg, con = _ctx()
+    purged = retention.purge_expired(cfg, con)
+    typer.echo(f"purged {len(purged)} expired snapshot(s)")
+
+
+@app.command("doctor")
+def doctor() -> None:
+    """Pre-draft preflight: credentials, token, DB, retention, resolution coverage.
+
+    Exit-code policy (see report for full justification): a missing Yahoo
+    credential or token is reported but does NOT by itself fail the run, because
+    Tasks 12-15 are known-and-accepted incomplete work, not a defect discovered
+    at preflight time. Genuinely blocking conditions -- a missing league.toml
+    once Yahoo IS configured, or resolution coverage below the exit-criterion
+    threshold on a non-empty registry -- still exit non-zero.
+    """
+    cfg, con = _ctx()
+    problems: list[str] = []
+    yahoo_configured = bool(cfg.yahoo_client_id and cfg.yahoo_client_secret)
+
+    for name, value in [
+        ("YAHOO_CLIENT_ID", cfg.yahoo_client_id),
+        ("YAHOO_CLIENT_SECRET", cfg.yahoo_client_secret),
+        ("YAHOO_LEAGUE_ID", cfg.yahoo_league_id),
+        ("FANTASYPROS_API_KEY", cfg.fantasypros_api_key),
+    ]:
+        status = "ok" if value else "not configured"
+        typer.echo(f"  {name:<22} {status}")
+
+    if not yahoo_configured:
+        typer.echo(
+            "  yahoo integration      not configured (Tasks 12-15 not built yet -- "
+            "docs/DEFERRED.md #1); this is expected until a Yahoo dev credential exists"
+        )
+    else:
+        modules = _yahoo_auth_modules()
+        if modules is None:
+            typer.echo(
+                "  yahoo integration      credentials present but auth code is not"
+                " built yet (docs/DEFERRED.md #1)"
+            )
+        else:
+            _, TokenStore = modules
+            bundle = TokenStore(cfg).load()
+            if bundle is None:
+                typer.echo("  token                  MISSING (run `ffdraft auth login`)")
+                problems.append("token")
+            else:
+                typer.echo(f"  token                  expired={bundle.is_expired()} "
+                           f"scope={bundle.granted_scope or '(none)'}")
+
+        typer.echo(f"  league.toml            {'ok' if cfg.league_toml.exists() else 'MISSING'}")
+        if not cfg.league_toml.exists():
+            problems.append("league.toml")
+
+    snaps = con.execute("SELECT count(*) FROM snapshot_log WHERE status = 'ok'").fetchone()[0]
+    typer.echo(f"  live snapshots         {snaps}")
+
+    rep = coverage_report(con)
+    typer.echo(f"  resolution coverage    {rep['pct']:.2f}% ({rep['resolved']}/{rep['total']})")
+    typer.echo(f"  needing review         {rep['blocking']}")
+    if rep["total"] and rep["pct"] < 98.0:
+        problems.append("coverage<98%")
+
+    if problems:
+        typer.echo(f"\nNOT READY: {', '.join(problems)}")
+        raise typer.Exit(1)
+    typer.echo("\nAll checks passed.")
+
+
+if __name__ == "__main__":
+    app()
