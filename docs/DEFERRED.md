@@ -1,0 +1,80 @@
+# Deferred work
+
+Known-and-accepted debt from Phase 0. Nothing here is a surprise: every item was found
+during implementation or review, deliberately not fixed at the time, and recorded with the
+reason. Nothing here currently breaks a test or an exit criterion.
+
+Items are grouped by what unblocks them, because most are waiting on a thing rather than on
+a decision.
+
+**Status key:** `blocked` (waiting on an external gate) · `open` (actionable now) ·
+`accepted` (a trade-off we chose and are not planning to change)
+
+---
+
+## 1. Blocked on the Yahoo developer app
+
+Phase 0 tasks 12–15 (token store, OAuth, Yahoo adapter, `league.toml`) are not started.
+Registration may take a week and can go to human review. Every other Phase 0 task was
+ordered to proceed without it.
+
+| # | Item | Status |
+|---|---|---|
+| 1.1 | **Tasks 12–15 unimplemented.** Skipped deliberately, not stubbed, per instruction: no `YAHOO_CLIENT_ID` in `.env`. | blocked |
+| 1.2 | **Record the granted OAuth scope.** The plan requests `fspt-w` purely to observe whether Yahoo still grants write access. `ffdraft auth status` reports it. Yahoo's access portal now says the API is read-only, which contradicts the parent spec and would undermine Phase 6 entirely. Record the answer in the parent spec's open-questions table. | blocked |
+| 1.3 | **Capture the API Access and Use Agreement verbatim** to `docs/reference/`. The Fantasy-specific terms URL 404s publicly, so registration is the only way to read them. If they contradict README.md's compliance claims, the README needs correcting. | blocked |
+| 1.4 | **`_walk` helper (Task 14)** is written against Yahoo's *documented* JSON nesting, not a captured response. Expect to adjust once a real fixture exists. | blocked |
+
+## 2. Blocked on real cross-source overlap
+
+| # | Item | Status |
+|---|---|---|
+| 2.1 | **The fuzzy thresholds are unvalidated.** `FUZZY_MIN_SCORE = 88.0` and `FUZZY_MIN_MARGIN = 5.0` are the plan's own admitted guesses. The committed fixtures have near-zero cross-source player overlap (seed↔Sleeper: 0, seed↔ESPN: 26), so no real resolution-rate measurement was obtainable. **Task 16's FantasyPros seed is the first source that should overlap the universes** — revisit then. Standing instruction: tune toward *more* escalation to the review list, never less. | blocked (Task 16) |
+| 2.2 | **`draft_relevant_ids` is empty until Task 16.** `build_review(decisions, None)` treats nothing as draft-relevant, so unresolved players fall to `informational` rather than `blocking`. Deliberate: `blocking` is what `ffdraft doctor` gates on, and with no ADP data the gate would be permanently unpassable. Severity depends only on set membership, so items promote themselves once real ADP data lands — no code change needed. **Risk to watch:** if the ADP set is later incomplete, a genuinely blocking player is silently classified informational. | blocked (Task 16) |
+
+## 3. Wiring left for after Task 17
+
+From the plan's own "Wiring note for the executing engineer" — both commands are
+deliberately thin shells because they can only be wired once real fixtures confirm payload
+shapes.
+
+| # | Item | Status |
+|---|---|---|
+| 3.1 | **`players pull`** — call each adapter's `fetch`/`to_records`, pass the frame to `snapshot.write_snapshot` with the right `retention_class` (`reference` for every player universe, `yahoo_user` for raw Yahoo bodies), then load into `player_attributes`. | open (after 17) |
+| 3.2 | **`identity resolve`** — read the newest snapshot per source, call `rz.resolve_source(...)` per source, `rz.write_resolution_log(...)`, and upsert accepted decisions into `player_xref`. | open (after 17) |
+
+Both need an end-to-end test driving the command against fixtures with `respx` active. The
+no-network constraint still applies.
+
+## 4. Test-hygiene items
+
+None of these is a defect today. Each is a latent trap.
+
+| # | Item | Status |
+|---|---|---|
+| 4.1 | **`conftest`'s `cfg` fixture copies the repo's real `data/registry/*.csv` into every test's temp dir**, reversing its own "never touches the real data dir" docstring. Couples *all* `cfg`-using tests to live CSV contents — a future CSV edit could break distant, unrelated tests with no obvious causal link. Plan-mandated. | open |
+| 4.2 | **Config env-var tests set/unset only the vars they assert on.** An ambient shell var for the other three `Config` fields could flow in. Unasserted today, so it cannot cause a false pass; a shared fixture clearing all four would harden it. | open |
+| 4.3 | **`TABLES` and `SCHEMA_SQL` are two independent literals** with no single source of truth. The `SHOW TABLES` set-equality test catches drift, so this is not toothless — but nothing prevents editing one without the other. | open |
+
+## 5. Small correctness gaps
+
+| # | Item | Status |
+|---|---|---|
+| 5.1 | **`load_aliases` has an unreachable fallback branch.** `Config` always derives `registry_dir` to exactly the path the fallback tries, so it can never fire. Dead code. | open |
+| 5.2 | **`teams.csv` lacks `STL`** (pre-2016 Rams), so `STL` passes through unmapped. Irrelevant for 2026 draft players; matters only for historical backtest data in a later phase. | open |
+| 5.3 | **Registry sentinel degradation is inconsistent.** A non-numeric high-water-mark value warns; a blank or missing one silently resets to 0. Both are safe — `__init__` backstops with `max(hwm, _max_entry_seq())` — so no uid can ever be reused. | open |
+| 5.4 | **`Retry-After` clamping is silent to the caller.** The hourly-cap block logs a warning, but a server asking for 86400s and being clamped to 120s logs nothing. Asymmetric observability. | open |
+
+## 6. Accepted trade-offs
+
+Recorded so nobody "fixes" them without knowing why they are the way they are.
+
+| # | Item | Status |
+|---|---|---|
+| 6.1 | **`httpx.ConnectError` is excluded from `THROTTLE_EXCEPTIONS`.** httpx does not distinguish a DNS/config failure from a genuine mid-handshake TCP refusal. Excluding it makes a typo'd hostname fail fast instead of burning 5 retries with escalating sleeps — but it also means a transient Yahoo-side connection refusal is not retried. Distinguishing them needs `exc.__cause__` inspection (`socket.gaierror` vs `ConnectionResetError`). | accepted |
+| 6.2 | **HTTP-date form of `Retry-After` not implemented.** RFC 9110 allows it; we parse delay-seconds only and fall back to exponential backoff on anything else. No crash. Yahoo historically sends delay-seconds. | accepted |
+| 6.3 | **`merge_name` collides father/son pairs.** `Odell Beckham Jr` and `Odell Beckham Sr` both reduce to `odellbeckham`, and a suffix-only input (`"V"`, `"Jr."`) collapses to `""`. Inherent to any suffix-stripping join key. Task 9's margin test is the intended safety net: such a pair escalates as `ambiguous` rather than merging. | accepted |
+| 6.4 | **The registry uid high-water mark lives in the CSV as a `p00000` sentinel row.** Any code reading `data/registry/player_registry.csv` directly must skip it. Access the registry through `Registry.load()` / `.entries` / `.by_uid`, which already excludes it. | accepted |
+| 6.5 | **Snapshot paths carry a uuid suffix** (`{stamp}-{snapshot_id[:8]}`) after the same-second collision fix. Any code that globs or parses snapshot directory names must not assume the bare `{stamp}` form. | accepted |
+| 6.6 | **`espn.to_records(payload, pro_teams)` requires the lookup argument.** The ESPN payload carries no team abbreviation at all, only `proTeamId`. The argument is deliberately not optional: defaulting it returned 170/170 players with an empty `team_abbr` and no error. | accepted |
+| 6.7 | **Seed adapters re-derive `merge_name`** rather than joining on DynastyProcess's precomputed column, which keeps spaces (`'ty simpson'`) where ours strips them. A direct join matched 0/200. One normalization rule project-wide. | accepted |
