@@ -97,3 +97,23 @@ def test_every_team_resolves_from_display_name_plus_defense_suffix():
 )
 def test_lookup_dst_returns_none_for_real_players(name):
     assert dst.lookup_dst(name) is None
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "New York Defense",
+        "New York D/ST",
+        "New York",
+        "Los Angeles Defense",
+        "Los Angeles D/ST",
+    ],
+)
+def test_shared_market_cities_never_guess_a_team(text):
+    """NY and LA each host two teams, so a city-only rendering is ambiguous.
+
+    Guessing either one would silently mis-assign a DST. The _BY_CITY index
+    derives its exclusions from DST_TEAMS, so this also fails loudly if that
+    collision guard is ever removed.
+    """
+    assert dst.lookup_dst(text) is None
