@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import random
 import threading
 import time
@@ -169,6 +170,11 @@ def _parse_retry_after(raw: str | None) -> float | None:
     try:
         seconds = float(raw)
     except ValueError:
+        return None
+    # NaN defeats both guards below: `nan < 0` is False and `min(nan, cap)` returns
+    # nan, so it would reach sleep() and raise the same ValueError the clamp exists
+    # to prevent. float("nan") does not raise, so the try block does not catch it.
+    if math.isnan(seconds):
         return None
     if seconds < 0:
         seconds = 0.0

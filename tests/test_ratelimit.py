@@ -451,3 +451,37 @@ def test_concurrent_acquires_do_not_exceed_configured_rate():
     # more than 1 thread incorrectly took the "fast path" fast, and the
     # barrier (sized for exactly 5 waiters) would deadlock/timeout instead.
     assert entered_wait["n"] == 5
+
+
+@pytest.mark.parametrize("raw", ["nan", "NaN", "-nan"])
+def test_nan_retry_after_never_reaches_sleep(raw):
+    """NaN defeats both clamp guards and crashes real time.sleep.
+
+    `nan < 0` is False and `min(nan, cap)` returns nan, so a NaN header slipped
+    past the negative-clamp and the ceiling alike -- reaching sleep() and raising
+    the very ValueError the clamping exists to prevent. float("nan") does not
+    raise, so the parse try/except never saw it either.
+    """
+    assert ratelimit._parse_retry_after(raw) is None
+
+
+def test_nan_retry_after_does_not_crash_the_request_path():
+    def _raising_sleep(seconds):
+        # Mirror real time.sleep, which rejects NaN and negatives.
+        if seconds != seconds:
+            raise ValueError("Invalid value NaN (not a number)")
+        if seconds < 0:
+            raise ValueError("sleep length must be non-negative")
+
+    limiter = ratelimit.RateLimiter(rate_per_sec=1000, burst=1000,
+                                    hourly_cap=10_000, sleep=lambda s: None)
+    with respx.mock:
+        respx.get("https://x.test/nan").mock(
+            return_value=httpx.Response(429, headers={"Retry-After": "nan"})
+        )
+        with httpx.Client() as client:
+            with pytest.raises(ratelimit.RateLimitExceeded):
+                ratelimit.request_with_backoff(
+                    client, "GET", "https://x.test/nan",
+                    limiter=limiter, max_retries=1, sleep=_raising_sleep,
+                )
