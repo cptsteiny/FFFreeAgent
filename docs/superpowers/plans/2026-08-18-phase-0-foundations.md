@@ -10,6 +10,21 @@
 
 **Design spec:** [2026-08-18-phase-0-foundations-design.md](../specs/2026-08-18-phase-0-foundations-design.md). Section references below (§4.2, §4.8, etc.) point into it.
 
+## Status (updated 2026-08-20)
+
+**Tasks 1–11, 16, 17 are complete, reviewed, and committed. 259 tests pass.**
+Tasks 12–15 are **not started** — blocked on the Yahoo developer app, and deliberately
+skipped rather than stubbed.
+
+Sections below carry `> **AS BUILT**` callouts wherever the sample code turned out to be
+wrong against a real payload or its own stated invariant. **Where a callout and the sample
+code disagree, the callout is correct** — the code below it is preserved as the original
+plan text. Every deviation was reviewed and approved before it was made.
+
+Open work — the two thin-shell commands, remaining gaps, and accepted trade-offs — is
+tracked in [`docs/DEFERRED.md`](../../DEFERRED.md), which is the live list. This plan is the
+historical record of intent.
+
 ## Global Constraints
 
 - **Python 3.12**, managed with `uv`. Windows-native; no WSL.
@@ -790,7 +805,14 @@ git commit -m "feat: parquet snapshots with retention classes"
 
 **Interfaces:**
 - Consumes: `Config` (Task 1)
-- Produces: `strip_accents(s) -> str`, `merge_name(s) -> str`, `normalize_position(s) -> str`, `normalize_team(s) -> str`, `load_aliases(cfg) -> dict[str, str]`, `apply_alias(name: str, aliases: dict[str, str]) -> str`
+- Produces: `strip_accents(s) -> str`, `merge_name(s) -> str`, `normalize_position(s) -> str`, `normalize_team(s, cfg: Config | None = None) -> str`, `load_aliases(cfg) -> dict[str, str]`, `apply_alias(name: str, aliases: dict[str, str]) -> str`
+
+> **AS BUILT — `normalize_team` takes an optional `cfg`.** The sample code below reads a
+> hardcoded repo path via `parents[2]` and caches with `lru_cache(maxsize=1)`, so a
+> test-supplied `teams.csv` in an isolated `cfg.registry_dir` was silently ignored, and the
+> map never refreshed in a long-running process. `cfg` is **optional by design**: tasks 5, 7,
+> 8, 14 and 16 all call `normalize_team(x)` with one argument, mostly inside Polars
+> `map_elements` lambdas. Making it required would break every one of those.
 
 `merge_name` output is the join key against DynastyProcess's own `merge_name` column, so its
 rules must stay stable once adapters depend on it.
@@ -1535,13 +1557,22 @@ git commit -m "feat: player registry with stable uid assignment"
 
 - [ ] **Step 1: Capture the fixtures**
 
+> **AS BUILT — two traps in this command, both hit.** (1) nflverse labels kickers **`PK`**,
+> not `K`, so the original filter captured **zero kickers** (corrected below). (2) A bare
+> `head(200)` returns only the newest draft class: `yahoo_id` coverage is 0/141 for 2026 and
+> 0/171 for 2025 versus ~75% for established players, so the committed fixture had **0/200
+> `yahoo_id`** and left the Yahoo crosswalk — this project's primary source — entirely
+> unexercised. Capture **stratified**: veterans across every position plus some rookies, so
+> both the populated and missing-id paths are covered. `tests/test_sources_seeds.py` now
+> asserts that coverage so the fixture cannot silently regress.
+
 Run once against the live sources, then commit the small files:
 
 ```bash
 uv run python -c "
 import nflreadpy as nfl, polars as pl
 df = nfl.load_ff_playerids()
-df.filter(pl.col('position').is_in(['QB','RB','WR','TE','K'])).head(200).write_parquet('tests/fixtures/ff_playerids.parquet')
+df.filter(pl.col('position').is_in(['QB','RB','WR','TE','PK'])).head(200).write_parquet('tests/fixtures/ff_playerids.parquet')
 print(df.columns)
 "
 ```
@@ -1759,6 +1790,24 @@ json.dump(d[:200], open('tests/fixtures/espn_players.json','w'), indent=1)
 If the ESPN shape differs from a bare list, save what comes back and adjust `espn.to_records`
 to match — the fixture is the contract.
 
+> **AS BUILT — the ESPN shape does differ, materially.** The response *is* a bare list, but
+> each record carries **no `proTeamAbbreviation` field at all** — only numeric
+> `defaultPositionId` and `proTeamId`. The sample `espn.to_records` below reads
+> `p.get("proTeamAbbreviation")`, which yields an **empty team for every player**. Two
+> consequences:
+>
+> - Position ids are numeric, verified empirically against real names:
+>   `1=QB, 2=RB, 3=WR, 4=TE, 5=K, 16=D/ST`.
+> - Team abbreviations need a second fixture from
+>   `.../seasons/2026?view=proTeamSchedules_wl` → `settings.proTeams[].{id,abbrev}`, captured
+>   to `tests/fixtures/espn_pro_teams.json` (33 entries; id `0` = `FA`). `to_records` takes
+>   it as a **required** second argument.
+>
+> Also capture **all 32 DSTs** deliberately rather than taking a bare slice — both this and
+> the Sleeper fixture were stratified so every team defense is present, since "all 32 DSTs
+> resolve" is an exit criterion. Note Sleeper's DEF rows have `full_name: None` and use the
+> team abbreviation as `player_id`.
+
 - [ ] **Step 2: Write the failing test**
 
 Create `tests/test_sources_universe.py`:
@@ -1891,7 +1940,7 @@ def _entries(payload) -> list[dict]:
     return []
 
 
-def to_records(payload) -> pl.DataFrame:
+def to_records(payload, pro_teams: dict[str, str]) -> pl.DataFrame:
     rows = []
     for item in _entries(payload):
         p = item.get("player", item) if isinstance(item, dict) else {}
@@ -1942,7 +1991,15 @@ git commit -m "feat: sleeper and espn universe adapters"
   - `METHOD_CONFIDENCE: dict[str, float]`
   - `Decision` frozen dataclass: `source, source_player_id, source_name, chosen_uid, method, confidence, runner_up_uid, runner_up_score, outcome` where `outcome ∈ {"resolved", "ambiguous", "unresolved"}`
   - `load_overrides(cfg) -> dict[tuple[str, str], str]`
-  - `build_seed_index(reg, seed_records: pl.DataFrame) -> dict[tuple[str, str], str]` — maps `(source, native_id) -> player_uid` using the cross-platform id columns the seed frames carry
+  - `build_seed_index(reg, seeds: dict[str, pl.DataFrame]) -> dict[tuple[str, str], SeedMatch]` — maps `(source, native_id) -> SeedMatch(chosen_uid, method, confidence, conflict, conflicting_uids)`
+
+> **AS BUILT — seeds are tagged by name, and tier rank decides conflicts.** The sample code
+> below collapses the spec's three seed tiers (§4.4.4: `seed_dynastyprocess` 0.99,
+> `seed_ffb_ids` 0.95, `seed_fantasypros` 0.95) into one undifferentiated `"seed"` at 0.99,
+> and builds a flat index with `setdefault` — so two seeds disagreeing about the same native
+> id resolved by **concat order, not tier rank**. Seeds are now passed as
+> `{seed_name: frame}`; the higher tier always wins, and a genuine disagreement between the
+> two equal-confidence seeds fails closed to `ambiguous` rather than picking one.
   - `resolve_source(reg, records: pl.DataFrame, *, source: str, overrides, aliases, seed_index: dict[tuple[str, str], str] | None = None) -> list[Decision]`
   - `write_resolution_log(con, run_id: str, decisions: list[Decision]) -> None`
 
@@ -2138,7 +2195,15 @@ def test_seed_index_ignores_unknown_mfl_ids(cfg):
     assert resolve.build_seed_index(r, seeds) == {}
 ```
 
-**Threshold note:** `FUZZY_MIN_SCORE = 88.0` and `FUZZY_MIN_MARGIN = 5.0` are starting values.
+**Threshold note (MEASURED 2026-08-20):** `FUZZY_MIN_SCORE = 88.0` and `FUZZY_MIN_MARGIN =
+5.0` began as starting values. First real measurement, once Task 16 supplied a source that
+actually overlaps the universes (FantasyPros↔ESPN: 193/202 on `(merge_name, position)`):
+resolving 202 ESPN records against a FantasyPros-seeded registry gave **193 resolved (95.5%)
+— 161 `exact`, 32 `dst`, 0 fuzzy, 0 ambiguous, 9 unresolved**. The 9 scored 32–52, far below
+the 88 floor, so they are genuine absences rather than threshold misses. Keep 88.0/5.0.
+Caveat: fuzzy never actually fired, so the thresholds remain untested in the case they exist
+for — re-measure when Yahoo (Task 14) adds a source with different name conventions.
+Original starting-value note follows.
 If `test_near_tie_escalates_as_ambiguous` does not escalate, print the two `token_sort_ratio`
 scores and widen the margin. Tune toward **more** escalation, never less — an over-eager fuzzy
 match is the failure mode this whole tier exists to prevent.
@@ -3913,7 +3978,14 @@ git commit -m "feat: league.toml generation with diff/accept and dual-keyed scor
   - `fetch_players(client, api_key, *, limiter, con=None) -> tuple[dict, bytes]`
   - `fetch_consensus_rankings(client, api_key, season, *, limiter, con=None, position="ALL", scoring="PPR") -> tuple[dict, bytes]`
   - `players_to_records(payload) -> pl.DataFrame` with the Task 7 `SEED_COLUMNS`
-  - `rankings_to_adp(payload) -> pl.DataFrame` with `["fantasypros_id", "display_name", "merge_name", "position", "team_abbr", "adp", "ecr", "tier"]`
+  - `rankings_to_adp(rankings_payload, players_payload) -> pl.DataFrame` with `["fantasypros_id", "display_name", "merge_name", "position", "team_abbr", "adp", "ecr", "tier"]`
+
+> **AS BUILT — `rankings_to_adp` needs BOTH payloads.** The live `consensus-rankings`
+> response carries **no `adp` field of any kind**; real ADP lives on `/nfl/players` as
+> `rank_adp_ppr`. The two are genuinely different metrics (Ja'Marr Chase: adp 3, ecr 1), so
+> aliasing `rank_ecr` as `adp` would have been silently wrong. The second argument is
+> required, following the Task 8 precedent where an optional lookup produced 170/170 empty
+> values with no error.
   - `draft_relevant_ids(adp: pl.DataFrame, n: int) -> set[str]`
 
 `draft_relevant_ids` is what makes exit criterion 3 computable — FantasyPros is Phase 0's only
@@ -4502,6 +4574,13 @@ as thin shells because they can only be wired once real fixtures exist:
 Wire both after Task 17, once your captured fixtures confirm the real payload shapes. Add a
 test for each that drives the command end-to-end against fixtures with `respx` active — the
 no-network constraint still applies.
+
+> **STATUS (2026-08-20):** both remain thin shells and are now the next actionable work —
+> every payload shape they need is confirmed by a committed fixture. Tracked as
+> `docs/DEFERRED.md` §3. Note `identity resolve` must reach the registry through
+> `Registry.load()` / `.entries` / `.by_uid` and must **never** read
+> `data/registry/player_registry.csv` directly: that file carries a reserved `p00000`
+> `_HIGH_WATER_MARK` sentinel row a direct reader would treat as a player.
 
 ---
 

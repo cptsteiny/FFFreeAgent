@@ -2,7 +2,10 @@
 
 A personal fantasy football draft assistant for a single Yahoo Fantasy Sports league.
 
-**Status:** design complete, implementation not yet started.
+**Status:** Phase 0 foundations in progress. Tasks 1–11, 16 and 17 are complete and
+reviewed (259 tests). Tasks 12–15 — Yahoo OAuth and league settings — are blocked on a
+Yahoo developer app registration and deliberately left unimplemented rather than stubbed.
+Open work is tracked in [docs/DEFERRED.md](docs/DEFERRED.md).
 
 ---
 
@@ -60,7 +63,9 @@ The full design is in this repository:
 
 - [Overall design spec](docs/superpowers/specs/2026-08-17-fantasy-football-draft-agent-design.md) — architecture, research findings, and seven-phase plan
 - [Phase 0 design](docs/superpowers/specs/2026-08-18-phase-0-foundations-design.md) — authentication, league configuration, player identity
-- [Phase 0 implementation plan](docs/superpowers/plans/2026-08-18-phase-0-foundations.md) — task-by-task build
+- [Phase 0 implementation plan](docs/superpowers/plans/2026-08-18-phase-0-foundations.md) — task-by-task build, with `AS BUILT` callouts where reality differed
+- [Deferred work](docs/DEFERRED.md) — open items, blocked items, and accepted trade-offs
+- [Kickoff](docs/KICKOFF.md) — the prompt for resuming work in a fresh session
 
 Architecture in brief: Python 3.12 over DuckDB, fed by immutable Parquet snapshots. The
 valuation engine is pure functions with no I/O, which keeps it testable and lets the same

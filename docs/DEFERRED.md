@@ -7,6 +7,9 @@ reason. Nothing here currently breaks a test or an exit criterion.
 Items are grouped by what unblocks them, because most are waiting on a thing rather than on
 a decision.
 
+**As of 2026-08-20: Phase 0 tasks 1–11, 16 and 17 are complete and reviewed; 259 tests pass.
+Tasks 12–15 are blocked on Yahoo. §3 is the next actionable work.**
+
 **Status key:** `blocked` (waiting on an external gate) · `open` (actionable now) ·
 `accepted` (a trade-off we chose and are not planning to change)
 
@@ -21,7 +24,7 @@ ordered to proceed without it.
 | # | Item | Status |
 |---|---|---|
 | 1.1 | **Tasks 12–15 unimplemented.** Skipped deliberately, not stubbed, per instruction: no `YAHOO_CLIENT_ID` in `.env`. | blocked |
-| 1.2 | **Record the granted OAuth scope.** The plan requests `fspt-w` purely to observe whether Yahoo still grants write access. `ffdraft auth status` reports it. Yahoo's access portal now says the API is read-only, which contradicts the parent spec and would undermine Phase 6 entirely. Record the answer in the parent spec's open-questions table. | blocked |
+| 1.2 | **Record the granted OAuth scope** (parent spec §9 open question #9). The plan requests `fspt-w` purely to observe whether Yahoo still grants write access. `ffdraft auth status` reports it. Yahoo's access portal now says the API is read-only, which contradicts the parent spec and would undermine Phase 6 entirely. Record the answer in the parent spec's open-questions table. | blocked |
 | 1.3 | **Capture the API Access and Use Agreement verbatim** to `docs/reference/`. The Fantasy-specific terms URL 404s publicly, so registration is the only way to read them. If they contradict README.md's compliance claims, the README needs correcting. | blocked |
 | 1.4 | **`_walk` helper (Task 14)** is written against Yahoo's *documented* JSON nesting, not a captured response. Expect to adjust once a real fixture exists. | blocked |
 
@@ -40,11 +43,20 @@ shapes.
 
 | # | Item | Status |
 |---|---|---|
-| 3.1 | **`players pull`** — call each adapter's `fetch`/`to_records`, pass the frame to `snapshot.write_snapshot` with the right `retention_class` (`reference` for every player universe, `yahoo_user` for raw Yahoo bodies), then load into `player_attributes`. | open (after 17) |
-| 3.2 | **`identity resolve`** — read the newest snapshot per source, call `rz.resolve_source(...)` per source, `rz.write_resolution_log(...)`, and upsert accepted decisions into `player_xref`. | open (after 17) |
+| 3.1 | **`players pull`** — NEXT ACTIONABLE. — call each adapter's `fetch`/`to_records`, pass the frame to `snapshot.write_snapshot` with the right `retention_class` (`reference` for every player universe, `yahoo_user` for raw Yahoo bodies), then load into `player_attributes`. | open (after 17) |
+| 3.2 | **`identity resolve`** — NEXT ACTIONABLE. — read the newest snapshot per source, call `rz.resolve_source(...)` per source, `rz.write_resolution_log(...)`, and upsert accepted decisions into `player_xref`. | open (after 17) |
 
 Both need an end-to-end test driving the command against fixtures with `respx` active. The
 no-network constraint still applies.
+
+**Everything they need now exists.** All four non-Yahoo adapters are built and emit one
+identical 12-column schema; every payload shape is confirmed by a committed fixture; the
+resolver, review list, registry, snapshot writer and rate limiter are all done and reviewed.
+Wiring these two commands is what turns a set of tested components into a working
+pull-and-resolve, and it is what makes the ≥98% coverage exit criterion measurable end to
+end. Two constraints to carry in: `identity resolve` must reach the registry only through
+`Registry.load()` / `.entries` / `.by_uid` (§6.4), and `espn.to_records` and
+`rankings_to_adp` each take a required second argument (§6.6 and Task 16).
 
 ## 4. Test-hygiene items
 

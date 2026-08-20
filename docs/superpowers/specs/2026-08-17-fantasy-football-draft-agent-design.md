@@ -455,14 +455,15 @@ Every phase separates work into **Research** (unknowns that must be resolved bef
 
 | # | Item | Type | Resolved by | Blocks |
 |---|---|---|---|---|
-| 1 | Yahoo Fantasy API Terms of Use — legal page 404'd during research; needs direct retrieval and reading | Research | User can retrieve | Phase 0 |
+| 1 | Yahoo Fantasy API Terms of Use — legal page 404'd during research; needs direct retrieval and reading | Research | **Partly resolved 2026-08.** The general YDN API Terms (REV 3-2022) were located and read: they impose a **24-hour retention limit on Yahoo _user_ data** (manager/team names, guids), which is implemented as the `yahoo_user` retention class. The **Fantasy-specific** terms URL still 404s publicly — registration is the only way to read them, so capturing them verbatim to `docs/reference/` remains open (`DEFERRED.md` §1.3) | Phase 0 |
 | 2 | Real-world `draftresults` latency during a live draft | Research | Empirical test | Phase 3 |
 | 3 | Whether the ensemble beats the best single source | Research | Backtest | Phase 2 (may change design) |
-| 4 | Player identity resolution coverage across six ID schemes | Risk | Implementation | Phase 0 — highest practical risk |
+| 4 | Player identity resolution coverage across six ID schemes | Risk | **First measurement 2026-08-20.** Resolving 202 ESPN records against a FantasyPros-seeded registry: **193/202 (95.5%)** via 161 `exact` + 32 `dst`, with 0 fuzzy and 0 ambiguous; the 9 misses scored 32–52, far below the 88 floor, so they are genuine absences. All 32 DSTs resolve from every source tested. **Not yet the ≥98% exit criterion**, which needs the full pull wired (`DEFERRED.md` §3) and Yahoo as a sixth source | Phase 0 — highest practical risk |
 | 5 | Sleeper's undocumented endpoints could be blocked at any time (maintainer's own warning) | Risk | Mitigated by multi-source design | Phase 1 |
 | 6 | `ffanalytics` maintenance status (last major release 2022) | Research | Inspection | Phase 1 |
 | 7 | Fantasy Nerds pricing — page 403'd during research | Research | Retrieval | Phase 1 |
 | 8 | Draft date not yet set; if it lands inside the build window, compress to Phases 0–2 plus manual pick entry | Planning | User | Phasing |
+| 9 | **Does Yahoo still grant the `fspt-w` write scope?** Yahoo's access portal now states the Fantasy API is **read-only**, contradicting §2.1. Phase 0 requests `fspt-w` purely to observe the answer — no write is ever performed — and `ffdraft auth status` reports the granted scope. **If write access is gone, Phase 6 collapses to a recommendation-only in-season assistant.** | Risk | Task 13 scope probe, once the Yahoo app is approved | **Phase 6 entirely** |
 
 **On #8:** phases 0–2 plus manual pick entry produce a genuinely strong cheat sheet with live VONA driven by typing picks. That is a much safer target than a half-finished live sync on draft night. The Yahoo poller and dashboard can land after the draft and still serve the in-season agent.
 

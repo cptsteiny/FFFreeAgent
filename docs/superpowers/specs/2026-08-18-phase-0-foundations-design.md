@@ -344,6 +344,22 @@ Re-identification on subsequent runs uses a natural key, in priority order:
 Assignments persist to `data/registry/player_registry.csv`, git-tracked. Retired players are
 never deleted — they simply stop appearing in projections.
 
+> **AS BUILT (2026-08-20) — the CSV carries a reserved sentinel row.** The next uid must
+> derive from the highest uid **ever** assigned, not from `len(entries)`: deleting a row
+> would otherwise reuse its uid and break the never-reassigned invariant. The high-water
+> mark is stored in the registry CSV itself as a reserved first row,
+> `p00000,_HIGH_WATER_MARK,<n>,...`. `p00000` is unreachable by assignment (the sequence
+> always starts at `p00001`), and `Registry.load()` skips it, so it never appears in
+> `entries`, `by_uid`, counts, or natural-key matching.
+>
+> **Any code reading this file directly must skip that row.** Reach the registry through
+> `Registry.load()` / `.entries` / `.by_uid` instead.
+>
+> Note also that team is deliberately **not** part of the natural key, since players change
+> teams — so two distinct players can share `(merge_name, position, team_abbr)` while
+> differing on `birthdate`. The exact tier handles that by failing closed rather than
+> guessing.
+
 #### 4.4.2 Normalization
 
 `ffdraft.identity.normalize` provides, and is unit-tested on, each of:
@@ -351,6 +367,13 @@ never deleted — they simply stop appearing in projections.
 - **Names:** lowercase; strip accents; strip punctuation and apostrophes; strip generational
   suffixes (`Jr`, `Sr`, `II`, `III`, `IV`, `V`); collapse whitespace; produce a `merge_name`
   compatible with DynastyProcess's own `merge_name` column so the seed join works directly.
+
+  > **AS BUILT (2026-08-20):** it is **not** directly compatible, and a naive join returns
+  > zero rows. DynastyProcess keeps spaces (`'ty simpson'`); ours strips them
+  > (`'tysimpson'`) — 0/200 matched. Ours is exactly theirs with spaces removed (verified
+  > 200/200), and their rule also deletes apostrophes as ours does. Seed adapters therefore
+  > **re-derive `merge_name` from the source's `name` column** using our own function rather
+  > than joining on their precomputed column. One normalization rule project-wide.
 - **Aliases:** a git-tracked `data/registry/aliases.csv` mapping known problem cases
   (Hollywood Brown → Marquise Brown, and similar). Hand-editable; applied before matching.
 - **Teams:** a git-tracked `data/registry/teams.csv` normalizing abbreviation drift
