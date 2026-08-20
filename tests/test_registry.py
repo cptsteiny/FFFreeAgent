@@ -334,3 +334,17 @@ def test_seed_dst_entries_still_32_after_save_load_cycle(cfg):
     reloaded = Registry.load(cfg)
     assert sum(1 for e in reloaded.entries if e.kind == "DST") == 32
     assert "p00000" not in reloaded.by_uid
+
+
+def test_cfg_fixture_does_not_inherit_the_repo_player_registry(cfg):
+    """A real registry in the working tree must not leak into tests.
+
+    The cfg fixture copies the repo's hand-maintained lookup tables so team and
+    alias normalization work under test. It must NOT copy player_registry.csv,
+    which is generated state: one `ffdraft identity resolve` run seeded 32 DSTs
+    into the working tree and broke 10 unrelated tests, because every test
+    inherited those rows. Test isolation cannot depend on the data directory
+    being pristine.
+    """
+    assert not (cfg.registry_dir / "player_registry.csv").exists()
+    assert Registry.load(cfg).entries == []
