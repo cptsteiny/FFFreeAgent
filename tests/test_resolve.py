@@ -1,0 +1,373 @@
+import json
+from datetime import date
+
+import polars as pl
+import pytest
+
+from ffdraft.data.sources import espn as espn_source
+from ffdraft.data.sources import sleeper as sleeper_source
+from ffdraft.identity import resolve
+from ffdraft.identity.normalize import load_aliases
+from ffdraft.identity.registry import Registry, seed_dst_entries
+
+COLS = ["source_player_id", "display_name", "merge_name", "position", "team_abbr"]
+
+
+def _records(rows: list[dict]) -> pl.DataFrame:
+    return pl.DataFrame(rows, schema={c: pl.Utf8 for c in COLS})
+
+
+@pytest.fixture
+def reg(cfg):
+    r = Registry.load(cfg)
+    r.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF", gsis_id="00-0034857",
+    )
+    r.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="LB", team_abbr="JAX", gsis_id="00-0035707",
+    )
+    r.get_or_assign(
+        kind="PLAYER", display_name="Marquise Brown", merge_name="marquisebrown",
+        position="WR", team_abbr="KC",
+    )
+    seed_dst_entries(r)
+    return r
+
+
+def test_exact_match_resolves(reg, cfg):
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Josh Allen", "merge_name": "joshallen",
+        "position": "QB", "team_abbr": "BUF",
+    }])
+    d = resolve.resolve_source(reg, recs, source="yahoo", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "exact"
+    assert reg.by_uid[d.chosen_uid].position == "QB"
+
+
+def test_position_collision_does_not_cross_resolve(reg, cfg):
+    """Josh Allen QB BUF must never resolve to Josh Allen LB JAX."""
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Josh Allen", "merge_name": "joshallen",
+        "position": "LB", "team_abbr": "JAX",
+    }])
+    d = resolve.resolve_source(reg, recs, source="yahoo", overrides={}, aliases={})[0]
+    assert reg.by_uid[d.chosen_uid].position == "LB"
+
+
+def test_alias_resolves_hollywood_brown(reg, cfg):
+    aliases = load_aliases(cfg)
+    recs = _records([{
+        "source_player_id": "9", "display_name": "Hollywood Brown",
+        "merge_name": "hollywoodbrown", "position": "WR", "team_abbr": "KC",
+    }])
+    d = resolve.resolve_source(reg, recs, source="espn", overrides={}, aliases=aliases)[0]
+    assert d.outcome == "resolved"
+    assert reg.by_uid[d.chosen_uid].display_name == "Marquise Brown"
+
+
+def test_dst_resolves_without_fuzzy(reg, cfg):
+    recs = _records([{
+        "source_player_id": "NYG", "display_name": "New York Giants D/ST",
+        "merge_name": "newyorkgiantsdst", "position": "DST", "team_abbr": "NYG",
+    }])
+    d = resolve.resolve_source(reg, recs, source="sleeper", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "dst"
+    assert reg.by_uid[d.chosen_uid].team_abbr == "NYG"
+
+
+def test_near_tie_escalates_as_ambiguous(cfg):
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Mike Williams", merge_name="mikewilliams",
+                    position="WR", team_abbr="NYJ")
+    r.get_or_assign(kind="PLAYER", display_name="Mike Willians", merge_name="mikewillians",
+                    position="WR", team_abbr="LAC")
+    recs = _records([{
+        "source_player_id": "5", "display_name": "Mike Willianms",
+        "merge_name": "mikewillianms", "position": "WR", "team_abbr": "",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_low_score_is_unresolved(reg, cfg):
+    recs = _records([{
+        "source_player_id": "7", "display_name": "Completely Different Person",
+        "merge_name": "completelydifferentperson", "position": "WR", "team_abbr": "SEA",
+    }])
+    d = resolve.resolve_source(reg, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "unresolved"
+    assert d.chosen_uid is None
+
+
+def test_manual_override_beats_everything(reg, cfg):
+    target = reg.get_or_assign(kind="PLAYER", display_name="Someone Else",
+                               merge_name="someoneelse", position="WR", team_abbr="SEA")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Josh Allen", "merge_name": "joshallen",
+        "position": "QB", "team_abbr": "BUF",
+    }])
+    overrides = {("yahoo", "1"): target}
+    d = resolve.resolve_source(reg, recs, source="yahoo", overrides=overrides, aliases={})[0]
+    assert d.method == "manual"
+    assert d.chosen_uid == target
+    assert d.confidence == 1.0
+
+
+def test_resolution_is_deterministic(reg, cfg):
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Josh Allen", "merge_name": "joshallen",
+        "position": "QB", "team_abbr": "BUF",
+    }])
+    a = resolve.resolve_source(reg, recs, source="yahoo", overrides={}, aliases={})
+    b = resolve.resolve_source(reg, recs, source="yahoo", overrides={}, aliases={})
+    assert a == b
+
+
+def test_build_seed_index_maps_native_ids_to_uids(cfg):
+    r = Registry.load(cfg)
+    uid = r.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF", mfl_id="13593",
+    )
+    seeds = pl.DataFrame(
+        {"mfl_id": ["13593"], "yahoo_id": ["30977"], "sleeper_id": ["4984"],
+         "espn_id": ["3918298"], "fantasypros_id": ["17298"]}
+    )
+    index = resolve.build_seed_index(r, seeds)
+    assert index[("yahoo", "30977")] == uid
+    assert index[("sleeper", "4984")] == uid
+    assert index[("espn", "3918298")] == uid
+
+
+def test_seed_index_beats_fuzzy_and_wins_on_a_misspelled_name(cfg):
+    """A native id hit must resolve even when the source spells the name wrong."""
+    r = Registry.load(cfg)
+    uid = r.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF", mfl_id="13593",
+    )
+    seeds = pl.DataFrame({"mfl_id": ["13593"], "yahoo_id": ["30977"], "sleeper_id": [None],
+                          "espn_id": [None], "fantasypros_id": [None]})
+    index = resolve.build_seed_index(r, seeds)
+
+    recs = _records([{
+        "source_player_id": "30977", "display_name": "Joshua Allenn",
+        "merge_name": "joshuaallenn", "position": "QB", "team_abbr": "BUF",
+    }])
+    d = resolve.resolve_source(
+        r, recs, source="yahoo", overrides={}, aliases={}, seed_index=index
+    )[0]
+    assert d.method == "seed"
+    assert d.chosen_uid == uid
+
+
+def test_seed_index_ignores_unknown_mfl_ids(cfg):
+    r = Registry.load(cfg)
+    seeds = pl.DataFrame({"mfl_id": ["99999"], "yahoo_id": ["1"], "sleeper_id": [None],
+                          "espn_id": [None], "fantasypros_id": [None]})
+    assert resolve.build_seed_index(r, seeds) == {}
+
+
+# ---------------------------------------------------------------------------
+# Additional fail-closed proof tests beyond the brief's required 11.
+# ---------------------------------------------------------------------------
+
+
+def test_position_gate_blocks_identical_name_cross_position(cfg):
+    """A QB must never fuzzy-match an RB even when the merge_name is identical."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Sam Runner", merge_name="samrunner",
+                     position="RB", team_abbr="DAL")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Sam Runner", "merge_name": "samrunner",
+        "position": "QB", "team_abbr": "DAL",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    # Same merge_name would be an exact hit at QB if position weren't gated correctly;
+    # since no QB entry named "samrunner" exists, this must NOT resolve to the RB.
+    assert d.outcome == "unresolved"
+    assert d.chosen_uid is None
+
+
+def test_tier_precedence_manual_beats_seed_beats_exact_beats_fuzzy(cfg):
+    """Construct a record where a lower tier would independently match,
+    and confirm the manual override wins."""
+    r = Registry.load(cfg)
+    real_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF", mfl_id="13593",
+    )
+    decoy_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Decoy Player", merge_name="decoyplayer",
+        position="QB", team_abbr="SEA",
+    )
+    seeds = pl.DataFrame({"mfl_id": ["13593"], "yahoo_id": ["30977"], "sleeper_id": [None],
+                          "espn_id": [None], "fantasypros_id": [None]})
+    seed_index = resolve.build_seed_index(r, seeds)
+
+    recs = _records([{
+        "source_player_id": "30977", "display_name": "Josh Allen", "merge_name": "joshallen",
+        "position": "QB", "team_abbr": "BUF",
+    }])
+    overrides = {("yahoo", "30977"): decoy_uid}
+    d = resolve.resolve_source(
+        r, recs, source="yahoo", overrides=overrides, aliases={}, seed_index=seed_index
+    )[0]
+    assert d.method == "manual"
+    assert d.chosen_uid == decoy_uid
+    assert d.chosen_uid != real_uid
+
+
+def test_tier_precedence_seed_beats_exact(cfg):
+    """A seed-id hit must win even when the incoming record's own name/position
+    would also produce an exact match against a *different* registry entry
+    (e.g. a same-named player at a different birthdate/id who was assigned first)."""
+    r = Registry.load(cfg)
+    # An unrelated entry that exact-matching on (merge_name, position) alone would hit.
+    decoy_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", birthdate=None, team_abbr="LAC",
+    )
+    real_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF", mfl_id="13593",
+        birthdate=date(1996, 5, 21),
+    )
+    assert decoy_uid != real_uid
+
+    seeds = pl.DataFrame({"mfl_id": ["13593"], "yahoo_id": ["30977"], "sleeper_id": [None],
+                          "espn_id": [None], "fantasypros_id": [None]})
+    seed_index = resolve.build_seed_index(r, seeds)
+
+    recs = _records([{
+        "source_player_id": "30977", "display_name": "Josh Allen", "merge_name": "joshallen",
+        "position": "QB", "team_abbr": "BUF",
+    }])
+    d = resolve.resolve_source(
+        r, recs, source="yahoo", overrides={}, aliases={}, seed_index=seed_index
+    )[0]
+    assert d.method == "seed"
+    assert d.chosen_uid == real_uid
+
+
+def reg_entry_team(r: Registry, uid: str | None) -> str | None:
+    return r.by_uid[uid].team_abbr if uid else None
+
+
+def test_all_32_dsts_resolve_from_sleeper_fixture(fixtures_dir, cfg):
+    r = Registry.load(cfg)
+    seed_dst_entries(r)
+    payload = json.loads((fixtures_dir / "sleeper_players.json").read_text(encoding="utf-8"))
+    records = sleeper_source.to_records(payload)
+    dst_records = records.filter(pl.col("position") == "DST")
+    assert dst_records.height == 32
+
+    decisions = resolve.resolve_source(r, dst_records, source="sleeper", overrides={}, aliases={})
+    assert len(decisions) == 32
+    assert all(d.outcome == "resolved" for d in decisions)
+    assert all(d.method == "dst" for d in decisions)
+    resolved_teams = {reg_entry_team(r, d.chosen_uid) for d in decisions}
+    assert len(resolved_teams) == 32  # every DST maps to a distinct team
+
+
+def test_all_32_dsts_resolve_from_espn_fixture(fixtures_dir, cfg):
+    r = Registry.load(cfg)
+    seed_dst_entries(r)
+    payload = json.loads((fixtures_dir / "espn_players.json").read_text(encoding="utf-8"))
+    pro_teams = json.loads((fixtures_dir / "espn_pro_teams.json").read_text(encoding="utf-8"))
+    records = espn_source.to_records(payload, pro_teams)
+    dst_records = records.filter(pl.col("position") == "DST")
+    assert dst_records.height == 32
+
+    decisions = resolve.resolve_source(r, dst_records, source="espn", overrides={}, aliases={})
+    assert len(decisions) == 32
+    assert all(d.outcome == "resolved" for d in decisions)
+    assert all(d.method == "dst" for d in decisions)
+    resolved_teams = {reg_entry_team(r, d.chosen_uid) for d in decisions}
+    assert len(resolved_teams) == 32
+
+
+def test_fuzzy_acceptance_records_runner_up_for_audit(cfg):
+    """Every automatic fuzzy acceptance must carry its runner-up score so it's auditable."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN")
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "fuzzy"
+    assert d.runner_up_score is not None
+
+
+def test_every_input_record_produces_exactly_one_decision(reg, cfg):
+    """Nothing is silently dropped -- 1:1 input:output regardless of outcome."""
+    recs = _records([
+        {"source_player_id": "1", "display_name": "Josh Allen", "merge_name": "joshallen",
+         "position": "QB", "team_abbr": "BUF"},
+        {"source_player_id": "2", "display_name": "Totally Unknown Guy",
+         "merge_name": "totallyunknownguy", "position": "WR", "team_abbr": "SEA"},
+        {"source_player_id": "3", "display_name": "", "merge_name": "",
+         "position": "", "team_abbr": ""},
+        {"source_player_id": "NYG", "display_name": "New York Giants D/ST",
+         "merge_name": "newyorkgiantsdst", "position": "DST", "team_abbr": "NYG"},
+    ])
+    decisions = resolve.resolve_source(reg, recs, source="yahoo", overrides={}, aliases={})
+    assert len(decisions) == recs.height == 4
+    spids = {d.source_player_id for d in decisions}
+    assert spids == {"1", "2", "3", "NYG"}
+
+
+def test_rerun_is_idempotent_no_new_registry_assignments(reg, cfg):
+    """Re-running resolution must not create new uids or change chosen_uid -- it is
+    read-only against the registry."""
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Josh Allen", "merge_name": "joshallen",
+        "position": "QB", "team_abbr": "BUF",
+    }])
+    before_count = len(reg.entries)
+    first = resolve.resolve_source(reg, recs, source="yahoo", overrides={}, aliases={})
+    mid_count = len(reg.entries)
+    second = resolve.resolve_source(reg, recs, source="yahoo", overrides={}, aliases={})
+    after_count = len(reg.entries)
+
+    assert before_count == mid_count == after_count
+    assert first == second
+    assert first[0].chosen_uid == second[0].chosen_uid
+
+
+def test_write_resolution_log_persists_decisions(cfg):
+    from ffdraft.data.db import apply_schema, connect
+
+    con = connect(cfg)
+    apply_schema(con)
+    decisions = [
+        resolve.Decision(
+            source="yahoo", source_player_id="1", source_name="Josh Allen",
+            chosen_uid="p00001", method="exact", confidence=0.90,
+            runner_up_uid=None, runner_up_score=None, outcome="resolved",
+        ),
+        resolve.Decision(
+            source="espn", source_player_id="9", source_name="Mystery Person",
+            chosen_uid=None, method="fuzzy", confidence=0.5,
+            runner_up_uid="p00002", runner_up_score=91.0, outcome="ambiguous",
+        ),
+    ]
+    resolve.write_resolution_log(con, "run-1", decisions)
+    rows = con.execute(
+        "SELECT source, source_player_id, chosen_uid, method, outcome, "
+        "runner_up_uid, runner_up_score FROM resolution_log ORDER BY source_player_id"
+    ).fetchall()
+    con.close()
+    assert len(rows) == 2
+    assert rows[0] == ("yahoo", "1", "p00001", "exact", "resolved", None, None)
+    assert rows[1] == ("espn", "9", None, "fuzzy", "ambiguous", "p00002", 91.0)
