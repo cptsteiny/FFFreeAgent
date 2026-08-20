@@ -138,10 +138,12 @@ def test_build_seed_index_maps_native_ids_to_uids(cfg):
         {"mfl_id": ["13593"], "yahoo_id": ["30977"], "sleeper_id": ["4984"],
          "espn_id": ["3918298"], "fantasypros_id": ["17298"]}
     )
-    index = resolve.build_seed_index(r, seeds)
-    assert index[("yahoo", "30977")] == uid
-    assert index[("sleeper", "4984")] == uid
-    assert index[("espn", "3918298")] == uid
+    index = resolve.build_seed_index(r, {"seed_dynastyprocess": seeds})
+    assert index[("yahoo", "30977")].chosen_uid == uid
+    assert index[("sleeper", "4984")].chosen_uid == uid
+    assert index[("espn", "3918298")].chosen_uid == uid
+    assert index[("yahoo", "30977")].method == "seed_dynastyprocess"
+    assert index[("yahoo", "30977")].confidence == 0.99
 
 
 def test_seed_index_beats_fuzzy_and_wins_on_a_misspelled_name(cfg):
@@ -153,7 +155,7 @@ def test_seed_index_beats_fuzzy_and_wins_on_a_misspelled_name(cfg):
     )
     seeds = pl.DataFrame({"mfl_id": ["13593"], "yahoo_id": ["30977"], "sleeper_id": [None],
                           "espn_id": [None], "fantasypros_id": [None]})
-    index = resolve.build_seed_index(r, seeds)
+    index = resolve.build_seed_index(r, {"seed_dynastyprocess": seeds})
 
     recs = _records([{
         "source_player_id": "30977", "display_name": "Joshua Allenn",
@@ -162,7 +164,8 @@ def test_seed_index_beats_fuzzy_and_wins_on_a_misspelled_name(cfg):
     d = resolve.resolve_source(
         r, recs, source="yahoo", overrides={}, aliases={}, seed_index=index
     )[0]
-    assert d.method == "seed"
+    assert d.method == "seed_dynastyprocess"
+    assert d.confidence == 0.99
     assert d.chosen_uid == uid
 
 
@@ -170,7 +173,109 @@ def test_seed_index_ignores_unknown_mfl_ids(cfg):
     r = Registry.load(cfg)
     seeds = pl.DataFrame({"mfl_id": ["99999"], "yahoo_id": ["1"], "sleeper_id": [None],
                           "espn_id": [None], "fantasypros_id": [None]})
-    assert resolve.build_seed_index(r, seeds) == {}
+    assert resolve.build_seed_index(r, {"seed_dynastyprocess": seeds}) == {}
+
+
+def test_higher_tier_seed_wins_regardless_of_argument_order(cfg):
+    """DynastyProcess (0.99) must beat ffb_ids (0.95) no matter which order the
+    seed frames are supplied in -- tier rank decides, not call order."""
+    r = Registry.load(cfg)
+    dp_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Player DP", merge_name="playerdp",
+        position="QB", team_abbr="BUF", mfl_id="10001",
+    )
+    ffb_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Player FFB", merge_name="playerffb",
+        position="QB", team_abbr="SEA", mfl_id="10002",
+    )
+    assert dp_uid != ffb_uid
+
+    dp_seed = pl.DataFrame({"mfl_id": ["10001"], "yahoo_id": ["777"], "sleeper_id": [None],
+                            "espn_id": [None], "fantasypros_id": [None]})
+    ffb_seed = pl.DataFrame({"mfl_id": ["10002"], "yahoo_id": ["777"], "sleeper_id": [None],
+                             "espn_id": [None], "fantasypros_id": [None]})
+
+    index_a = resolve.build_seed_index(
+        r, {"seed_dynastyprocess": dp_seed, "seed_ffb_ids": ffb_seed}
+    )
+    index_b = resolve.build_seed_index(
+        r, {"seed_ffb_ids": ffb_seed, "seed_dynastyprocess": dp_seed}
+    )
+
+    assert index_a[("yahoo", "777")].chosen_uid == dp_uid
+    assert index_b[("yahoo", "777")].chosen_uid == dp_uid
+    assert index_a[("yahoo", "777")].method == "seed_dynastyprocess"
+    assert index_a[("yahoo", "777")].confidence == 0.99
+
+
+def test_equal_tier_seed_conflict_escalates_to_ambiguous(cfg):
+    """ffb_ids and fantasypros are both 0.95 -- a genuine disagreement between them
+    cannot be rank-broken, so it must fail closed to ambiguous."""
+    r = Registry.load(cfg)
+    ffb_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Player A", merge_name="playera",
+        position="QB", team_abbr="BUF", mfl_id="20001",
+    )
+    fp_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Player B", merge_name="playerb",
+        position="QB", team_abbr="SEA", mfl_id="20002",
+    )
+    assert ffb_uid != fp_uid
+
+    ffb_seed = pl.DataFrame({"mfl_id": ["20001"], "yahoo_id": ["888"], "sleeper_id": [None],
+                             "espn_id": [None], "fantasypros_id": [None]})
+    fp_seed = pl.DataFrame({"mfl_id": ["20002"], "yahoo_id": ["888"], "sleeper_id": [None],
+                            "espn_id": [None], "fantasypros_id": [None]})
+
+    index = resolve.build_seed_index(
+        r, {"seed_ffb_ids": ffb_seed, "seed_fantasypros": fp_seed}
+    )
+    entry = index[("yahoo", "888")]
+    assert entry.chosen_uid is None
+    assert entry.conflict is True
+
+    recs = _records([{
+        "source_player_id": "888", "display_name": "Ambiguous Guy",
+        "merge_name": "ambiguousguy", "position": "QB", "team_abbr": "",
+    }])
+    d = resolve.resolve_source(
+        r, recs, source="yahoo", overrides={}, aliases={}, seed_index=index
+    )[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_seed_agreement_reports_highest_tier_method_no_escalation(cfg):
+    """When seeds agree on the uid, no escalation -- the highest-tier method is reported."""
+    r = Registry.load(cfg)
+    uid = r.get_or_assign(
+        kind="PLAYER", display_name="Agree Guy", merge_name="agreeguy",
+        position="QB", team_abbr="BUF", mfl_id="30001",
+    )
+    dp_seed = pl.DataFrame({"mfl_id": ["30001"], "yahoo_id": ["999"], "sleeper_id": [None],
+                            "espn_id": [None], "fantasypros_id": [None]})
+    ffb_seed = pl.DataFrame({"mfl_id": ["30001"], "yahoo_id": ["999"], "sleeper_id": [None],
+                             "espn_id": [None], "fantasypros_id": [None]})
+
+    index = resolve.build_seed_index(
+        r, {"seed_ffb_ids": ffb_seed, "seed_dynastyprocess": dp_seed}
+    )
+    entry = index[("yahoo", "999")]
+    assert entry.chosen_uid == uid
+    assert entry.conflict is False
+    assert entry.method == "seed_dynastyprocess"
+    assert entry.confidence == 0.99
+
+    recs = _records([{
+        "source_player_id": "999", "display_name": "Agree Guy",
+        "merge_name": "agreeguy", "position": "QB", "team_abbr": "BUF",
+    }])
+    d = resolve.resolve_source(
+        r, recs, source="yahoo", overrides={}, aliases={}, seed_index=index
+    )[0]
+    assert d.outcome == "resolved"
+    assert d.method == "seed_dynastyprocess"
+    assert d.confidence == 0.99
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +313,7 @@ def test_tier_precedence_manual_beats_seed_beats_exact_beats_fuzzy(cfg):
     )
     seeds = pl.DataFrame({"mfl_id": ["13593"], "yahoo_id": ["30977"], "sleeper_id": [None],
                           "espn_id": [None], "fantasypros_id": [None]})
-    seed_index = resolve.build_seed_index(r, seeds)
+    seed_index = resolve.build_seed_index(r, {"seed_dynastyprocess": seeds})
 
     recs = _records([{
         "source_player_id": "30977", "display_name": "Josh Allen", "merge_name": "joshallen",
@@ -242,7 +347,7 @@ def test_tier_precedence_seed_beats_exact(cfg):
 
     seeds = pl.DataFrame({"mfl_id": ["13593"], "yahoo_id": ["30977"], "sleeper_id": [None],
                           "espn_id": [None], "fantasypros_id": [None]})
-    seed_index = resolve.build_seed_index(r, seeds)
+    seed_index = resolve.build_seed_index(r, {"seed_dynastyprocess": seeds})
 
     recs = _records([{
         "source_player_id": "30977", "display_name": "Josh Allen", "merge_name": "joshallen",
@@ -251,7 +356,7 @@ def test_tier_precedence_seed_beats_exact(cfg):
     d = resolve.resolve_source(
         r, recs, source="yahoo", overrides={}, aliases={}, seed_index=seed_index
     )[0]
-    assert d.method == "seed"
+    assert d.method == "seed_dynastyprocess"
     assert d.chosen_uid == real_uid
 
 

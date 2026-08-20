@@ -21,7 +21,9 @@ FUZZY_MIN_MARGIN = 5.0
 
 METHOD_CONFIDENCE: dict[str, float] = {
     "manual": 1.00,
-    "seed": 0.99,
+    "seed_dynastyprocess": 0.99,
+    "seed_ffb_ids": 0.95,
+    "seed_fantasypros": 0.95,
     "dst": 1.00,
     "exact": 0.90,
 }
@@ -32,6 +34,20 @@ SEED_ID_COLUMNS = {
     "espn": "espn_id",
     "fantasypros": "fantasypros_id",
 }
+
+
+@dataclass(frozen=True)
+class SeedMatch:
+    """One (source, native_id) -> uid mapping produced by build_seed_index.
+
+    `conflict=True` means two equal-confidence seeds disagreed on this native id and the
+    mapping fails closed: chosen_uid is None and the losing candidates are recorded for audit.
+    """
+    chosen_uid: str | None
+    method: str
+    confidence: float
+    conflict: bool = False
+    conflicting_uids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -59,23 +75,64 @@ def load_overrides(cfg: Config) -> dict[tuple[str, str], str]:
     return out
 
 
-def build_seed_index(reg: Registry, seed_records: pl.DataFrame) -> dict[tuple[str, str], str]:
-    """Map (source, native_id) -> player_uid from a seed frame's cross-platform id columns.
+def build_seed_index(
+    reg: Registry, seeds: dict[str, pl.DataFrame]
+) -> dict[tuple[str, str], SeedMatch]:
+    """Map (source, native_id) -> SeedMatch from each seed's cross-platform id columns.
+
+    `seeds` is keyed by seed name (e.g. "seed_dynastyprocess", "seed_ffb_ids",
+    "seed_fantasypros") so provenance is explicit -- each seed carries its own spec
+    confidence (METHOD_CONFIDENCE), and that confidence, not call/frame order, decides who
+    wins a conflict on the same (source, native_id):
+
+    - A higher-confidence seed always beats a lower one, regardless of the order `seeds`
+      is given in.
+    - Two seeds at *equal* confidence that disagree cannot be rank-broken. That failure
+      mode is recorded, not guessed: the entry's chosen_uid is None and conflict=True, so
+      resolve_source escalates it to "ambiguous" instead of picking one arbitrarily.
+    - Two seeds (equal or different confidence) that *agree* on the uid are not a
+      conflict; the highest-confidence seed among the agreeing ones is reported.
 
     Seed frames carry mfl_id plus yahoo/sleeper/espn/fantasypros ids. Universe frames do not,
     so this index is how a universe record finds its identity without any matching at all.
     """
     by_mfl = {e.mfl_id: e.player_uid for e in reg.entries if e.mfl_id}
-    index: dict[tuple[str, str], str] = {}
+    # (source, native_id) -> list of (confidence, method, uid), one per seed that mapped it.
+    candidates: dict[tuple[str, str], list[tuple[float, str, str]]] = {}
 
-    for row in seed_records.iter_rows(named=True):
-        uid = by_mfl.get(row.get("mfl_id"))
-        if not uid:
-            continue
-        for source, column in SEED_ID_COLUMNS.items():
-            native = row.get(column)
-            if native:
-                index.setdefault((source, str(native)), uid)
+    for seed_name, seed_records in seeds.items():
+        confidence = METHOD_CONFIDENCE[seed_name]
+        for row in seed_records.iter_rows(named=True):
+            uid = by_mfl.get(row.get("mfl_id"))
+            if not uid:
+                continue
+            for source, column in SEED_ID_COLUMNS.items():
+                native = row.get(column)
+                if native:
+                    key = (source, str(native))
+                    candidates.setdefault(key, []).append((confidence, seed_name, uid))
+
+    index: dict[tuple[str, str], SeedMatch] = {}
+    for key, entries in candidates.items():
+        best_confidence = max(c for c, _, _ in entries)
+        top = [(c, m, u) for c, m, u in entries if c == best_confidence]
+        distinct_uids = {u for _, _, u in top}
+
+        if len(distinct_uids) == 1:
+            # All top-tier seeds agree (or there's only one) -- deterministic winner.
+            # Sort by method name for a stable pick among agreeing equal-tier seeds.
+            confidence, method, uid = sorted(top, key=lambda t: t[1])[0]
+            index[key] = SeedMatch(chosen_uid=uid, method=method, confidence=confidence)
+        else:
+            # Equal-confidence seeds genuinely disagree -- fail closed.
+            conflicting = tuple(sorted(distinct_uids))
+            index[key] = SeedMatch(
+                chosen_uid=None,
+                method="seed_conflict",
+                confidence=best_confidence,
+                conflict=True,
+                conflicting_uids=conflicting,
+            )
     return index
 
 
@@ -86,7 +143,7 @@ def resolve_source(
     source: str,
     overrides: dict[tuple[str, str], str],
     aliases: dict[str, str],
-    seed_index: dict[tuple[str, str], str] | None = None,
+    seed_index: dict[tuple[str, str], SeedMatch] | None = None,
 ) -> list[Decision]:
     """Resolve one source's records to player_uids. Order is stable and deterministic."""
     # Candidate pool, keyed by (merge_name, position) so a position mismatch cannot cross-match.
@@ -132,10 +189,19 @@ def resolve_source(
             continue
 
         # Tier 3 -- direct hit on a seed crosswalk id for this source.
-        seed_uid = seed_index.get((source, spid)) if seed_index else None
-        if seed_uid:
-            decisions.append(Decision(source, spid, name, seed_uid, "seed",
-                                      METHOD_CONFIDENCE["seed"], None, None, "resolved"))
+        seed_match = seed_index.get((source, spid)) if seed_index else None
+        if seed_match is not None:
+            if seed_match.conflict:
+                # Equal-confidence seeds disagreed on this native id -- fail closed.
+                decisions.append(Decision(source, spid, name, None, "seed_conflict",
+                                          seed_match.confidence,
+                                          seed_match.conflicting_uids[0]
+                                          if seed_match.conflicting_uids else None,
+                                          None, "ambiguous"))
+            else:
+                decisions.append(Decision(source, spid, name, seed_match.chosen_uid,
+                                          seed_match.method, seed_match.confidence,
+                                          None, None, "resolved"))
             continue
 
         # Tier 4 -- exact match on normalized name + position.
