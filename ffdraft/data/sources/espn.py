@@ -1,0 +1,119 @@
+"""ESPN player universe via the unofficial but historically stable players endpoint.
+
+The live endpoint returns a bare list of player dicts with these keys only:
+defaultPositionId (int), droppable, eligibleSlots, firstName, fullName, id,
+lastName, lastNewsDate, ownership{percentOwned}, proTeamId (int), universeId.
+There is no `proTeamAbbreviation` field -- `proTeamId` must be resolved through
+a separate `{proTeamId: abbreviation}` lookup (proTeamId 0 == "FA", free agent).
+`defaultPositionId` is numeric and is mapped to our canonical positions before
+being passed through `normalize_position` so the project's one normalization
+rule still applies.
+
+DST rows (defaultPositionId 16) have names like "Falcons D/ST"; we route them
+through `ffdraft.identity.dst.lookup_dst` against the resolved proTeamId
+abbreviation so every one of the 32 defenses gets a canonical team_abbr even
+if the free-text name parsing would be ambiguous.
+"""
+from __future__ import annotations
+
+import json
+
+import httpx
+import polars as pl
+
+from ffdraft.data.sources.nflverse import SEED_COLUMNS
+from ffdraft.identity.dst import lookup_dst
+from ffdraft.identity.normalize import merge_name, normalize_position
+
+BASE = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons"
+PRO_TEAMS_URL = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{season}"
+
+#: ESPN defaultPositionId -> our canonical positions, verified against real names.
+_POSITION_BY_ID = {1: "QB", 2: "RB", 3: "WR", 4: "TE", 5: "K", 16: "DST"}
+
+
+def fetch(client: httpx.Client, season: int) -> list[dict]:
+    resp = client.get(
+        f"{BASE}/{season}/players",
+        params={"view": "players_wl"},
+        headers={"x-fantasy-filter": json.dumps({"filterActive": {"value": True}})},
+        timeout=60.0,
+    )
+    resp.raise_for_status()
+    return resp.json()
+
+
+def fetch_pro_teams(client: httpx.Client, season: int) -> dict[str, str]:
+    """Fetch the {proTeamId: abbreviation} lookup used to resolve team_abbr."""
+    resp = client.get(
+        PRO_TEAMS_URL.format(season=season),
+        params={"view": "proTeams"},
+        timeout=60.0,
+    )
+    resp.raise_for_status()
+    data = resp.json()
+    teams = data.get("settings", {}).get("proTeams", []) if isinstance(data, dict) else []
+    return {str(t["id"]): t["abbrev"] for t in teams if "id" in t and "abbrev" in t}
+
+
+def _entries(payload) -> list[dict]:
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        return payload.get("players") or []
+    return []
+
+
+def _id_str(v) -> str | None:
+    if v is None:
+        return None
+    if isinstance(v, float):
+        v = int(v)
+    s = str(v).strip()
+    return s or None
+
+
+def to_records(payload, pro_teams: dict[str, str] | None = None) -> pl.DataFrame:
+    pro_teams = pro_teams or {}
+    rows = []
+    for item in _entries(payload):
+        p = item.get("player", item) if isinstance(item, dict) else {}
+        pid = p.get("id") if p.get("id") is not None else item.get("id")
+        name = p.get("fullName") or " ".join(
+            x for x in (p.get("firstName"), p.get("lastName")) if x
+        )
+        if pid is None or not name:
+            continue
+
+        pos_id = p.get("defaultPositionId")
+        resolved_position = normalize_position(_POSITION_BY_ID.get(pos_id, ""))
+
+        pro_team_id = p.get("proTeamId")
+        team_abbr = pro_teams.get(str(pro_team_id), "") if pro_team_id is not None else ""
+
+        display_name = name
+        if resolved_position == "DST":
+            dst = lookup_dst(team_abbr) or lookup_dst(name)
+            if dst is not None:
+                display_name = dst.display_name
+                team_abbr = dst.team_abbr
+
+        rows.append(
+            {
+                "source_player_id": str(pid),
+                "display_name": display_name,
+                "merge_name": merge_name(display_name),
+                "position": resolved_position,
+                "team_abbr": team_abbr,
+                "birthdate": None,
+                "gsis_id": None,
+                "mfl_id": None,
+                "yahoo_id": None,
+                "sleeper_id": None,
+                "espn_id": _id_str(pid),
+                "fantasypros_id": None,
+            }
+        )
+
+    schema = {c: pl.Utf8 for c in SEED_COLUMNS}
+    return pl.DataFrame(rows, schema=schema).select(SEED_COLUMNS)

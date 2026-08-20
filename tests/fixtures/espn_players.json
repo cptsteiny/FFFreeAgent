@@ -1,0 +1,4385 @@
+[
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Falcons",
+  "fullName": "Falcons D/ST",
+  "id": -16001,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 1.71
+  },
+  "proTeamId": 1,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Bills",
+  "fullName": "Bills D/ST",
+  "id": -16002,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 4.75
+  },
+  "proTeamId": 2,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Bears",
+  "fullName": "Bears D/ST",
+  "id": -16003,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 10.15
+  },
+  "proTeamId": 3,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Bengals",
+  "fullName": "Bengals D/ST",
+  "id": -16004,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 2.86
+  },
+  "proTeamId": 4,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Browns",
+  "fullName": "Browns D/ST",
+  "id": -16005,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 58.89
+  },
+  "proTeamId": 5,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Cowboys",
+  "fullName": "Cowboys D/ST",
+  "id": -16006,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 10.01
+  },
+  "proTeamId": 6,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Broncos",
+  "fullName": "Broncos D/ST",
+  "id": -16007,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 98.38
+  },
+  "proTeamId": 7,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Lions",
+  "fullName": "Lions D/ST",
+  "id": -16008,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 65.41
+  },
+  "proTeamId": 8,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Packers",
+  "fullName": "Packers D/ST",
+  "id": -16009,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 14.83
+  },
+  "proTeamId": 9,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Titans",
+  "fullName": "Titans D/ST",
+  "id": -16010,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 4.76
+  },
+  "proTeamId": 10,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Colts",
+  "fullName": "Colts D/ST",
+  "id": -16011,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 3.74
+  },
+  "proTeamId": 11,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Chiefs",
+  "fullName": "Chiefs D/ST",
+  "id": -16012,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 34.61
+  },
+  "proTeamId": 12,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Raiders",
+  "fullName": "Raiders D/ST",
+  "id": -16013,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 1.77
+  },
+  "proTeamId": 13,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Rams",
+  "fullName": "Rams D/ST",
+  "id": -16014,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 94.87
+  },
+  "proTeamId": 14,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Dolphins",
+  "fullName": "Dolphins D/ST",
+  "id": -16015,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 0.88
+  },
+  "proTeamId": 15,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Vikings",
+  "fullName": "Vikings D/ST",
+  "id": -16016,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 19.08
+  },
+  "proTeamId": 16,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Patriots",
+  "fullName": "Patriots D/ST",
+  "id": -16017,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 72.12
+  },
+  "proTeamId": 17,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Saints",
+  "fullName": "Saints D/ST",
+  "id": -16018,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 3.2
+  },
+  "proTeamId": 18,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Giants",
+  "fullName": "Giants D/ST",
+  "id": -16019,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 2.96
+  },
+  "proTeamId": 19,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Jets",
+  "fullName": "Jets D/ST",
+  "id": -16020,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 1.64
+  },
+  "proTeamId": 20,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Eagles",
+  "fullName": "Eagles D/ST",
+  "id": -16021,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 84.75
+  },
+  "proTeamId": 21,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Cardinals",
+  "fullName": "Cardinals D/ST",
+  "id": -16022,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 0.48
+  },
+  "proTeamId": 22,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Steelers",
+  "fullName": "Steelers D/ST",
+  "id": -16023,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 94.52
+  },
+  "proTeamId": 23,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Chargers",
+  "fullName": "Chargers D/ST",
+  "id": -16024,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 47.23
+  },
+  "proTeamId": 24,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "49ers",
+  "fullName": "49ers D/ST",
+  "id": -16025,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 7.27
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Seahawks",
+  "fullName": "Seahawks D/ST",
+  "id": -16026,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 97.24
+  },
+  "proTeamId": 26,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Buccaneers",
+  "fullName": "Buccaneers D/ST",
+  "id": -16027,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 9.94
+  },
+  "proTeamId": 27,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Commanders",
+  "fullName": "Commanders D/ST",
+  "id": -16028,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 1.23
+  },
+  "proTeamId": 28,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Panthers",
+  "fullName": "Panthers D/ST",
+  "id": -16029,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 1.46
+  },
+  "proTeamId": 29,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Jaguars",
+  "fullName": "Jaguars D/ST",
+  "id": -16030,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 52.26
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Ravens",
+  "fullName": "Ravens D/ST",
+  "id": -16033,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 86.33
+  },
+  "proTeamId": 33,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 16,
+  "droppable": true,
+  "eligibleSlots": [
+   16,
+   20,
+   21
+  ],
+  "firstName": "Texans",
+  "fullName": "Texans D/ST",
+  "id": -16034,
+  "lastName": "D/ST",
+  "ownership": {
+   "percentOwned": 98.66
+  },
+  "proTeamId": 34,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": false,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jahmyr",
+  "fullName": "Jahmyr Gibbs",
+  "id": 4429795,
+  "lastName": "Gibbs",
+  "lastNewsDate": 1786715381000,
+  "lastVideoDate": 1786373488000,
+  "ownership": {
+   "percentOwned": 99.89
+  },
+  "proTeamId": 8,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": false,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Amon-Ra",
+  "fullName": "Amon-Ra St. Brown",
+  "id": 4374302,
+  "lastName": "St. Brown",
+  "lastNewsDate": 1786586911000,
+  "ownership": {
+   "percentOwned": 99.86
+  },
+  "proTeamId": 8,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": false,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Puka",
+  "fullName": "Puka Nacua",
+  "id": 4426515,
+  "lastName": "Nacua",
+  "lastNewsDate": 1786994789000,
+  "lastVideoDate": 1787068806000,
+  "ownership": {
+   "percentOwned": 99.86
+  },
+  "proTeamId": 14,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": false,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Ja'Marr",
+  "fullName": "Ja'Marr Chase",
+  "id": 4362628,
+  "lastName": "Chase",
+  "lastNewsDate": 1786674085000,
+  "lastVideoDate": 1786665994000,
+  "ownership": {
+   "percentOwned": 99.86
+  },
+  "proTeamId": 4,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": false,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Bijan",
+  "fullName": "Bijan Robinson",
+  "id": 4430807,
+  "lastName": "Robinson",
+  "lastNewsDate": 1786802965000,
+  "lastVideoDate": 1786373488000,
+  "ownership": {
+   "percentOwned": 99.86
+  },
+  "proTeamId": 1,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": false,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Josh",
+  "fullName": "Josh Allen",
+  "id": 3918298,
+  "lastName": "Allen",
+  "lastNewsDate": 1786837686000,
+  "lastVideoDate": 1786818071000,
+  "ownership": {
+   "percentOwned": 99.85
+  },
+  "proTeamId": 2,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": false,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jaxon",
+  "fullName": "Jaxon Smith-Njigba",
+  "id": 4430878,
+  "lastName": "Smith-Njigba",
+  "lastNewsDate": 1786585682000,
+  "lastVideoDate": 1782847107000,
+  "ownership": {
+   "percentOwned": 99.85
+  },
+  "proTeamId": 26,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": false,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Christian",
+  "fullName": "Christian McCaffrey",
+  "id": 3117251,
+  "lastName": "McCaffrey",
+  "lastNewsDate": 1787080782000,
+  "lastVideoDate": 1787063255000,
+  "ownership": {
+   "percentOwned": 99.84
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": false,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "CeeDee",
+  "fullName": "CeeDee Lamb",
+  "id": 4241389,
+  "lastName": "Lamb",
+  "lastNewsDate": 1786561145000,
+  "lastVideoDate": 1782882713000,
+  "ownership": {
+   "percentOwned": 99.84
+  },
+  "proTeamId": 6,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": false,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jonathan",
+  "fullName": "Jonathan Taylor",
+  "id": 4242335,
+  "lastName": "Taylor",
+  "lastNewsDate": 1786723966000,
+  "lastVideoDate": 1786025845000,
+  "ownership": {
+   "percentOwned": 99.81
+  },
+  "proTeamId": 11,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": false,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Justin",
+  "fullName": "Justin Jefferson",
+  "id": 4262921,
+  "lastName": "Jefferson",
+  "lastNewsDate": 1786587454000,
+  "lastVideoDate": 1786121475000,
+  "ownership": {
+   "percentOwned": 99.8
+  },
+  "proTeamId": 16,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": false,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Trey",
+  "fullName": "Trey McBride",
+  "id": 4361307,
+  "lastName": "McBride",
+  "lastNewsDate": 1786722108000,
+  "lastVideoDate": 1787078803000,
+  "ownership": {
+   "percentOwned": 99.8
+  },
+  "proTeamId": 22,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": false,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "James",
+  "fullName": "James Cook III",
+  "id": 4379399,
+  "lastName": "Cook III",
+  "lastNewsDate": 1786838601000,
+  "ownership": {
+   "percentOwned": 99.8
+  },
+  "proTeamId": 2,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": false,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Brock",
+  "fullName": "Brock Bowers",
+  "id": 4432665,
+  "lastName": "Bowers",
+  "lastNewsDate": 1786723019000,
+  "lastVideoDate": 1787078803000,
+  "ownership": {
+   "percentOwned": 99.78
+  },
+  "proTeamId": 13,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": false,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "De'Von",
+  "fullName": "De'Von Achane",
+  "id": 4429160,
+  "lastName": "Achane",
+  "lastNewsDate": 1786761643000,
+  "lastVideoDate": 1786750109000,
+  "ownership": {
+   "percentOwned": 99.76
+  },
+  "proTeamId": 15,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Saquon",
+  "fullName": "Saquon Barkley",
+  "id": 3929630,
+  "lastName": "Barkley",
+  "lastNewsDate": 1786833689000,
+  "ownership": {
+   "percentOwned": 99.74
+  },
+  "proTeamId": 21,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Brandon",
+  "fullName": "Brandon Aubrey",
+  "id": 3953687,
+  "lastName": "Aubrey",
+  "lastNewsDate": 1786852066000,
+  "ownership": {
+   "percentOwned": 99.71
+  },
+  "proTeamId": 6,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Derrick",
+  "fullName": "Derrick Henry",
+  "id": 3043078,
+  "lastName": "Henry",
+  "lastNewsDate": 1786495051000,
+  "lastVideoDate": 1787074115000,
+  "ownership": {
+   "percentOwned": 99.64
+  },
+  "proTeamId": 33,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Ashton",
+  "fullName": "Ashton Jeanty",
+  "id": 4890973,
+  "lastName": "Jeanty",
+  "lastNewsDate": 1786677511000,
+  "ownership": {
+   "percentOwned": 99.63
+  },
+  "proTeamId": 13,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": false,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Lamar",
+  "fullName": "Lamar Jackson",
+  "id": 3916387,
+  "lastName": "Jackson",
+  "lastNewsDate": 1786469719000,
+  "lastVideoDate": 1786112597000,
+  "ownership": {
+   "percentOwned": 99.61
+  },
+  "proTeamId": 33,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "George",
+  "fullName": "George Pickens",
+  "id": 4426354,
+  "lastName": "Pickens",
+  "lastNewsDate": 1786590161000,
+  "ownership": {
+   "percentOwned": 99.55
+  },
+  "proTeamId": 6,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Drake",
+  "fullName": "Drake London",
+  "id": 4426502,
+  "lastName": "London",
+  "lastNewsDate": 1786666237000,
+  "lastVideoDate": 1767552381000,
+  "ownership": {
+   "percentOwned": 99.55
+  },
+  "proTeamId": 1,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Nico",
+  "fullName": "Nico Collins",
+  "id": 4258173,
+  "lastName": "Collins",
+  "lastNewsDate": 1786588140000,
+  "lastVideoDate": 1786718836000,
+  "ownership": {
+   "percentOwned": 99.43
+  },
+  "proTeamId": 34,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "A.J.",
+  "fullName": "A.J. Brown",
+  "id": 4047646,
+  "lastName": "Brown",
+  "lastNewsDate": 1786722436000,
+  "lastVideoDate": 1786550394000,
+  "ownership": {
+   "percentOwned": 99.39
+  },
+  "proTeamId": 17,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Kenneth",
+  "fullName": "Kenneth Walker III",
+  "id": 4567048,
+  "lastName": "Walker III",
+  "lastNewsDate": 1786901292000,
+  "lastVideoDate": 1786373532000,
+  "ownership": {
+   "percentOwned": 99.34
+  },
+  "proTeamId": 12,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Colston",
+  "fullName": "Colston Loveland",
+  "id": 4723086,
+  "lastName": "Loveland",
+  "lastNewsDate": 1786890716000,
+  "ownership": {
+   "percentOwned": 99.2
+  },
+  "proTeamId": 3,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Rashee",
+  "fullName": "Rashee Rice",
+  "id": 4428331,
+  "lastName": "Rice",
+  "lastNewsDate": 1786562421000,
+  "ownership": {
+   "percentOwned": 99.18
+  },
+  "proTeamId": 12,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Cameron",
+  "fullName": "Cameron Dicker",
+  "id": 4362081,
+  "lastName": "Dicker",
+  "lastNewsDate": 1786679376000,
+  "ownership": {
+   "percentOwned": 99.16
+  },
+  "proTeamId": 24,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jeremiyah",
+  "fullName": "Jeremiyah Love",
+  "id": 4870808,
+  "lastName": "Love",
+  "lastNewsDate": 1787070238000,
+  "lastVideoDate": 1787064077000,
+  "ownership": {
+   "percentOwned": 99.15
+  },
+  "proTeamId": 22,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tyler",
+  "fullName": "Tyler Warren",
+  "id": 4431459,
+  "lastName": "Warren",
+  "lastNewsDate": 1787189686000,
+  "ownership": {
+   "percentOwned": 98.99
+  },
+  "proTeamId": 11,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": false,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Drake",
+  "fullName": "Drake Maye",
+  "id": 4431452,
+  "lastName": "Maye",
+  "lastNewsDate": 1786983708000,
+  "lastVideoDate": 1786112976000,
+  "ownership": {
+   "percentOwned": 98.98
+  },
+  "proTeamId": 17,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Omarion",
+  "fullName": "Omarion Hampton",
+  "id": 4685382,
+  "lastName": "Hampton",
+  "lastNewsDate": 1786392609000,
+  "lastVideoDate": 1786573807000,
+  "ownership": {
+   "percentOwned": 98.96
+  },
+  "proTeamId": 24,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Josh",
+  "fullName": "Josh Jacobs",
+  "id": 4047365,
+  "lastName": "Jacobs",
+  "lastNewsDate": 1787064663000,
+  "lastVideoDate": 1787151419000,
+  "ownership": {
+   "percentOwned": 98.93
+  },
+  "proTeamId": 9,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Chase",
+  "fullName": "Chase Brown",
+  "id": 4362238,
+  "lastName": "Brown",
+  "lastNewsDate": 1786675091000,
+  "lastVideoDate": 1787074115000,
+  "ownership": {
+   "percentOwned": 98.88
+  },
+  "proTeamId": 4,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "DeVonta",
+  "fullName": "DeVonta Smith",
+  "id": 4241478,
+  "lastName": "Smith",
+  "lastNewsDate": 1787150651000,
+  "lastVideoDate": 1786457927000,
+  "ownership": {
+   "percentOwned": 98.61
+  },
+  "proTeamId": 21,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": false,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jayden",
+  "fullName": "Jayden Daniels",
+  "id": 4426348,
+  "lastName": "Daniels",
+  "lastNewsDate": 1786740720000,
+  "lastVideoDate": 1786112693000,
+  "ownership": {
+   "percentOwned": 98.52
+  },
+  "proTeamId": 28,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Chris",
+  "fullName": "Chris Olave",
+  "id": 4361370,
+  "lastName": "Olave",
+  "lastNewsDate": 1787093572000,
+  "ownership": {
+   "percentOwned": 98.43
+  },
+  "proTeamId": 18,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Malik",
+  "fullName": "Malik Nabers",
+  "id": 4595348,
+  "lastName": "Nabers",
+  "lastNewsDate": 1787148803000,
+  "lastVideoDate": 1786459670000,
+  "ownership": {
+   "percentOwned": 98.31
+  },
+  "proTeamId": 19,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Garrett",
+  "fullName": "Garrett Wilson",
+  "id": 4569618,
+  "lastName": "Wilson",
+  "lastNewsDate": 1787058198000,
+  "lastVideoDate": 1785949667000,
+  "ownership": {
+   "percentOwned": 98.23
+  },
+  "proTeamId": 20,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Breece",
+  "fullName": "Breece Hall",
+  "id": 4427366,
+  "lastName": "Hall",
+  "lastNewsDate": 1787064823000,
+  "lastVideoDate": 1786028868000,
+  "ownership": {
+   "percentOwned": 98.21
+  },
+  "proTeamId": 20,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Cam",
+  "fullName": "Cam Skattebo",
+  "id": 4696981,
+  "lastName": "Skattebo",
+  "lastNewsDate": 1787112413000,
+  "lastVideoDate": 1787149451000,
+  "ownership": {
+   "percentOwned": 97.98
+  },
+  "proTeamId": 19,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Zay",
+  "fullName": "Zay Flowers",
+  "id": 4429615,
+  "lastName": "Flowers",
+  "lastNewsDate": 1786925367000,
+  "ownership": {
+   "percentOwned": 97.94
+  },
+  "proTeamId": 33,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tetairoa",
+  "fullName": "Tetairoa McMillan",
+  "id": 4685472,
+  "lastName": "McMillan",
+  "lastNewsDate": 1786564111000,
+  "lastVideoDate": 1787155720000,
+  "ownership": {
+   "percentOwned": 97.93
+  },
+  "proTeamId": 29,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Javonte",
+  "fullName": "Javonte Williams",
+  "id": 4361579,
+  "lastName": "Williams",
+  "lastNewsDate": 1786501461000,
+  "lastVideoDate": 1767195881000,
+  "ownership": {
+   "percentOwned": 97.77
+  },
+  "proTeamId": 6,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Davante",
+  "fullName": "Davante Adams",
+  "id": 16800,
+  "lastName": "Adams",
+  "lastNewsDate": 1786898764000,
+  "ownership": {
+   "percentOwned": 97.75
+  },
+  "proTeamId": 14,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Jason",
+  "fullName": "Jason Myers",
+  "id": 2473037,
+  "lastName": "Myers",
+  "lastNewsDate": 1786852411000,
+  "ownership": {
+   "percentOwned": 97.41
+  },
+  "proTeamId": 26,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Kyren",
+  "fullName": "Kyren Williams",
+  "id": 4430737,
+  "lastName": "Williams",
+  "lastNewsDate": 1786499368000,
+  "ownership": {
+   "percentOwned": 97.39
+  },
+  "proTeamId": 14,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": false,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jalen",
+  "fullName": "Jalen Hurts",
+  "id": 4040715,
+  "lastName": "Hurts",
+  "lastNewsDate": 1786410017000,
+  "lastVideoDate": 1786122449000,
+  "ownership": {
+   "percentOwned": 97.36
+  },
+  "proTeamId": 21,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Emeka",
+  "fullName": "Emeka Egbuka",
+  "id": 4567750,
+  "lastName": "Egbuka",
+  "lastNewsDate": 1786977925000,
+  "lastVideoDate": 1787151224000,
+  "ownership": {
+   "percentOwned": 97.25
+  },
+  "proTeamId": 27,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Joe",
+  "fullName": "Joe Burrow",
+  "id": 3915511,
+  "lastName": "Burrow",
+  "lastNewsDate": 1786674415000,
+  "lastVideoDate": 1786665994000,
+  "ownership": {
+   "percentOwned": 96.18
+  },
+  "proTeamId": 4,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Travis",
+  "fullName": "Travis Etienne Jr.",
+  "id": 4239996,
+  "lastName": "Etienne Jr.",
+  "lastNewsDate": 1787147641000,
+  "ownership": {
+   "percentOwned": 95.94
+  },
+  "proTeamId": 18,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Ladd",
+  "fullName": "Ladd McConkey",
+  "id": 4612826,
+  "lastName": "McConkey",
+  "lastNewsDate": 1786755852000,
+  "lastVideoDate": 1786457927000,
+  "ownership": {
+   "percentOwned": 95.54
+  },
+  "proTeamId": 24,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tee",
+  "fullName": "Tee Higgins",
+  "id": 4239993,
+  "lastName": "Higgins",
+  "lastNewsDate": 1786675447000,
+  "ownership": {
+   "percentOwned": 95.39
+  },
+  "proTeamId": 4,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Kyle",
+  "fullName": "Kyle Pitts Sr.",
+  "id": 4360248,
+  "lastName": "Pitts Sr.",
+  "lastNewsDate": 1786761121000,
+  "lastVideoDate": 1786121720000,
+  "ownership": {
+   "percentOwned": 95.05
+  },
+  "proTeamId": 1,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Sam",
+  "fullName": "Sam LaPorta",
+  "id": 4430027,
+  "lastName": "LaPorta",
+  "lastNewsDate": 1786727700000,
+  "ownership": {
+   "percentOwned": 94.64
+  },
+  "proTeamId": 8,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Bucky",
+  "fullName": "Bucky Irving",
+  "id": 4596448,
+  "lastName": "Irving",
+  "lastNewsDate": 1786993315000,
+  "lastVideoDate": 1786718479000,
+  "ownership": {
+   "percentOwned": 94.62
+  },
+  "proTeamId": 27,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Quinshon",
+  "fullName": "Quinshon Judkins",
+  "id": 4685702,
+  "lastName": "Judkins",
+  "lastNewsDate": 1787167855000,
+  "lastVideoDate": 1786373553000,
+  "ownership": {
+   "percentOwned": 94.51
+  },
+  "proTeamId": 5,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jaylen",
+  "fullName": "Jaylen Waddle",
+  "id": 4372016,
+  "lastName": "Waddle",
+  "lastNewsDate": 1787158406000,
+  "ownership": {
+   "percentOwned": 94.32
+  },
+  "proTeamId": 7,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Terry",
+  "fullName": "Terry McLaurin",
+  "id": 3121422,
+  "lastName": "McLaurin",
+  "lastNewsDate": 1786743791000,
+  "ownership": {
+   "percentOwned": 93.93
+  },
+  "proTeamId": 28,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jameson",
+  "fullName": "Jameson Williams",
+  "id": 4426388,
+  "lastName": "Williams",
+  "lastNewsDate": 1787174032000,
+  "lastVideoDate": 1786719475000,
+  "ownership": {
+   "percentOwned": 92.96
+  },
+  "proTeamId": 8,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jaxson",
+  "fullName": "Jaxson Dart",
+  "id": 4689114,
+  "lastName": "Dart",
+  "lastNewsDate": 1786848646000,
+  "lastVideoDate": 1786121275000,
+  "ownership": {
+   "percentOwned": 92.81
+  },
+  "proTeamId": 19,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Matthew",
+  "fullName": "Matthew Stafford",
+  "id": 12483,
+  "lastName": "Stafford",
+  "lastNewsDate": 1786418447000,
+  "lastVideoDate": 1786373523000,
+  "ownership": {
+   "percentOwned": 92.29
+  },
+  "proTeamId": 14,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Harrison",
+  "fullName": "Harrison Mevis",
+  "id": 4574716,
+  "lastName": "Mevis",
+  "lastNewsDate": 1786838260000,
+  "ownership": {
+   "percentOwned": 92.06
+  },
+  "proTeamId": 14,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Carnell",
+  "fullName": "Carnell Tate",
+  "id": 4871023,
+  "lastName": "Tate",
+  "lastNewsDate": 1787161540000,
+  "lastVideoDate": 1787064963000,
+  "ownership": {
+   "percentOwned": 92.02
+  },
+  "proTeamId": 10,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Harold",
+  "fullName": "Harold Fannin Jr.",
+  "id": 5083076,
+  "lastName": "Fannin Jr.",
+  "lastNewsDate": 1786846531000,
+  "ownership": {
+   "percentOwned": 92.01
+  },
+  "proTeamId": 5,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "DJ",
+  "fullName": "DJ Moore",
+  "id": 3915416,
+  "lastName": "Moore",
+  "lastNewsDate": 1787063796000,
+  "lastVideoDate": 1786818071000,
+  "ownership": {
+   "percentOwned": 91.91
+  },
+  "proTeamId": 2,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Rome",
+  "fullName": "Rome Odunze",
+  "id": 4431299,
+  "lastName": "Odunze",
+  "lastNewsDate": 1786891393000,
+  "ownership": {
+   "percentOwned": 91.69
+  },
+  "proTeamId": 3,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Ka'imi",
+  "fullName": "Ka'imi Fairbairn",
+  "id": 2971573,
+  "lastName": "Fairbairn",
+  "lastNewsDate": 1786757871000,
+  "ownership": {
+   "percentOwned": 91.39
+  },
+  "proTeamId": 34,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "D'Andre",
+  "fullName": "D'Andre Swift",
+  "id": 4259545,
+  "lastName": "Swift",
+  "lastNewsDate": 1786503214000,
+  "lastVideoDate": 1786977918000,
+  "ownership": {
+   "percentOwned": 90.98
+  },
+  "proTeamId": 3,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "TreVeyon",
+  "fullName": "TreVeyon Henderson",
+  "id": 4432710,
+  "lastName": "Henderson",
+  "lastNewsDate": 1786995812000,
+  "lastVideoDate": 1786978114000,
+  "ownership": {
+   "percentOwned": 90.6
+  },
+  "proTeamId": 17,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "David",
+  "fullName": "David Montgomery",
+  "id": 4035538,
+  "lastName": "Montgomery",
+  "lastNewsDate": 1786502728000,
+  "ownership": {
+   "percentOwned": 90.4
+  },
+  "proTeamId": 34,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Luther",
+  "fullName": "Luther Burden III",
+  "id": 4685278,
+  "lastName": "Burden III",
+  "lastNewsDate": 1786478155000,
+  "lastVideoDate": 1783571346000,
+  "ownership": {
+   "percentOwned": 90.0
+  },
+  "proTeamId": 3,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jadarian",
+  "fullName": "Jadarian Price",
+  "id": 4685512,
+  "lastName": "Price",
+  "lastNewsDate": 1787004520000,
+  "lastVideoDate": 1787064167000,
+  "ownership": {
+   "percentOwned": 89.15
+  },
+  "proTeamId": 26,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Dak",
+  "fullName": "Dak Prescott",
+  "id": 2577417,
+  "lastName": "Prescott",
+  "lastNewsDate": 1786836315000,
+  "ownership": {
+   "percentOwned": 88.97
+  },
+  "proTeamId": 6,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "DK",
+  "fullName": "DK Metcalf",
+  "id": 4047650,
+  "lastName": "Metcalf",
+  "lastNewsDate": 1787161928000,
+  "ownership": {
+   "percentOwned": 88.9
+  },
+  "proTeamId": 23,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Courtland",
+  "fullName": "Courtland Sutton",
+  "id": 3128429,
+  "lastName": "Sutton",
+  "lastNewsDate": 1786761758000,
+  "lastVideoDate": 1786751054000,
+  "ownership": {
+   "percentOwned": 88.45
+  },
+  "proTeamId": 7,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Bhayshul",
+  "fullName": "Bhayshul Tuten",
+  "id": 4882093,
+  "lastName": "Tuten",
+  "lastNewsDate": 1786472250000,
+  "lastVideoDate": 1787155890000,
+  "ownership": {
+   "percentOwned": 88.34
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Caleb",
+  "fullName": "Caleb Williams",
+  "id": 4431611,
+  "lastName": "Williams",
+  "lastNewsDate": 1786640864000,
+  "lastVideoDate": 1786575786000,
+  "ownership": {
+   "percentOwned": 88.23
+  },
+  "proTeamId": 3,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Dallas",
+  "fullName": "Dallas Goedert",
+  "id": 3121023,
+  "lastName": "Goedert",
+  "lastNewsDate": 1786926324000,
+  "ownership": {
+   "percentOwned": 87.62
+  },
+  "proTeamId": 21,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "George",
+  "fullName": "George Kittle",
+  "id": 3040151,
+  "lastName": "Kittle",
+  "lastNewsDate": 1786915149000,
+  "lastVideoDate": 1786123329000,
+  "ownership": {
+   "percentOwned": 87.59
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Bo",
+  "fullName": "Bo Nix",
+  "id": 4426338,
+  "lastName": "Nix",
+  "lastNewsDate": 1787179436000,
+  "ownership": {
+   "percentOwned": 87.45
+  },
+  "proTeamId": 7,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Travis",
+  "fullName": "Travis Kelce",
+  "id": 15847,
+  "lastName": "Kelce",
+  "lastNewsDate": 1786588675000,
+  "ownership": {
+   "percentOwned": 87.26
+  },
+  "proTeamId": 12,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Michael",
+  "fullName": "Michael Pittman Jr.",
+  "id": 4035687,
+  "lastName": "Pittman Jr.",
+  "lastNewsDate": 1787162316000,
+  "lastVideoDate": 1786634821000,
+  "ownership": {
+   "percentOwned": 87.25
+  },
+  "proTeamId": 23,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Marvin",
+  "fullName": "Marvin Harrison Jr.",
+  "id": 4432708,
+  "lastName": "Harrison Jr.",
+  "lastNewsDate": 1786678667000,
+  "lastVideoDate": 1786459654000,
+  "ownership": {
+   "percentOwned": 87.23
+  },
+  "proTeamId": 22,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Cam",
+  "fullName": "Cam Little",
+  "id": 4686361,
+  "lastName": "Little",
+  "lastNewsDate": 1786848138000,
+  "ownership": {
+   "percentOwned": 86.72
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Mike",
+  "fullName": "Mike Evans",
+  "id": 16737,
+  "lastName": "Evans",
+  "lastNewsDate": 1787080286000,
+  "lastVideoDate": 1783641202000,
+  "ownership": {
+   "percentOwned": 86.48
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tucker",
+  "fullName": "Tucker Kraft",
+  "id": 4572680,
+  "lastName": "Kraft",
+  "lastNewsDate": 1787171794000,
+  "ownership": {
+   "percentOwned": 86.44
+  },
+  "proTeamId": 9,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Trevor",
+  "fullName": "Trevor Lawrence",
+  "id": 4360310,
+  "lastName": "Lawrence",
+  "lastNewsDate": 1786979867000,
+  "ownership": {
+   "percentOwned": 86.1
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Justin",
+  "fullName": "Justin Herbert",
+  "id": 4038941,
+  "lastName": "Herbert",
+  "lastNewsDate": 1787070725000,
+  "lastVideoDate": 1786120913000,
+  "ownership": {
+   "percentOwned": 85.81
+  },
+  "proTeamId": 24,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tony",
+  "fullName": "Tony Pollard",
+  "id": 3916148,
+  "lastName": "Pollard",
+  "lastNewsDate": 1787153847000,
+  "lastVideoDate": 1786672506000,
+  "ownership": {
+   "percentOwned": 85.18
+  },
+  "proTeamId": 10,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jaylen",
+  "fullName": "Jaylen Warren",
+  "id": 4569987,
+  "lastName": "Warren",
+  "lastNewsDate": 1786749993000,
+  "ownership": {
+   "percentOwned": 84.49
+  },
+  "proTeamId": 23,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jake",
+  "fullName": "Jake Ferguson",
+  "id": 4242355,
+  "lastName": "Ferguson",
+  "lastNewsDate": 1786836814000,
+  "ownership": {
+   "percentOwned": 84.44
+  },
+  "proTeamId": 6,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Patrick",
+  "fullName": "Patrick Mahomes",
+  "id": 3139477,
+  "lastName": "Mahomes",
+  "lastNewsDate": 1786636842000,
+  "lastVideoDate": 1786113136000,
+  "ownership": {
+   "percentOwned": 84.24
+  },
+  "proTeamId": 12,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Christian",
+  "fullName": "Christian Watson",
+  "id": 4248528,
+  "lastName": "Watson",
+  "lastNewsDate": 1786686419000,
+  "ownership": {
+   "percentOwned": 84.05
+  },
+  "proTeamId": 9,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Alec",
+  "fullName": "Alec Pierce",
+  "id": 4360078,
+  "lastName": "Pierce",
+  "lastNewsDate": 1787177771000,
+  "ownership": {
+   "percentOwned": 83.76
+  },
+  "proTeamId": 11,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Rico",
+  "fullName": "Rico Dowdle",
+  "id": 4038815,
+  "lastName": "Dowdle",
+  "lastNewsDate": 1786751050000,
+  "ownership": {
+   "percentOwned": 83.58
+  },
+  "proTeamId": 23,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Brock",
+  "fullName": "Brock Purdy",
+  "id": 4361741,
+  "lastName": "Purdy",
+  "lastNewsDate": 1787081748000,
+  "ownership": {
+   "percentOwned": 83.46
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Parker",
+  "fullName": "Parker Washington",
+  "id": 4432620,
+  "lastName": "Washington",
+  "lastNewsDate": 1787057195000,
+  "lastVideoDate": 1784775236000,
+  "ownership": {
+   "percentOwned": 83.14
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Rhamondre",
+  "fullName": "Rhamondre Stevenson",
+  "id": 4569173,
+  "lastName": "Stevenson",
+  "lastNewsDate": 1786994832000,
+  "lastVideoDate": 1786978114000,
+  "ownership": {
+   "percentOwned": 83.03
+  },
+  "proTeamId": 17,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Brian",
+  "fullName": "Brian Thomas Jr.",
+  "id": 4432773,
+  "lastName": "Thomas Jr.",
+  "lastNewsDate": 1786629714000,
+  "ownership": {
+   "percentOwned": 82.98
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Michael",
+  "fullName": "Michael Wilson",
+  "id": 4360761,
+  "lastName": "Wilson",
+  "lastNewsDate": 1786677866000,
+  "ownership": {
+   "percentOwned": 82.12
+  },
+  "proTeamId": 22,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Chuba",
+  "fullName": "Chuba Hubbard",
+  "id": 4241416,
+  "lastName": "Hubbard",
+  "lastNewsDate": 1786636212000,
+  "ownership": {
+   "percentOwned": 82.06
+  },
+  "proTeamId": 29,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Matthew",
+  "fullName": "Matthew Golden",
+  "id": 4701936,
+  "lastName": "Golden",
+  "lastNewsDate": 1786686840000,
+  "ownership": {
+   "percentOwned": 81.89
+  },
+  "proTeamId": 9,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jakobi",
+  "fullName": "Jakobi Meyers",
+  "id": 3916433,
+  "lastName": "Meyers",
+  "lastNewsDate": 1786933650000,
+  "ownership": {
+   "percentOwned": 79.79
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Eddy",
+  "fullName": "Eddy Pineiro",
+  "id": 4034949,
+  "lastName": "Pineiro",
+  "lastNewsDate": 1772922877000,
+  "ownership": {
+   "percentOwned": 79.66
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Wan'Dale",
+  "fullName": "Wan'Dale Robinson",
+  "id": 4569587,
+  "lastName": "Robinson",
+  "lastNewsDate": 1786683735000,
+  "ownership": {
+   "percentOwned": 79.46
+  },
+  "proTeamId": 10,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Mark",
+  "fullName": "Mark Andrews",
+  "id": 3116365,
+  "lastName": "Andrews",
+  "lastNewsDate": 1786925125000,
+  "ownership": {
+   "percentOwned": 79.43
+  },
+  "proTeamId": 33,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "J.K.",
+  "fullName": "J.K. Dobbins",
+  "id": 4241985,
+  "lastName": "Dobbins",
+  "lastNewsDate": 1787074438000,
+  "ownership": {
+   "percentOwned": 79.08
+  },
+  "proTeamId": 7,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Kenny",
+  "fullName": "Kenny Gainwell",
+  "id": 4371733,
+  "lastName": "Gainwell",
+  "lastNewsDate": 1787081643000,
+  "ownership": {
+   "percentOwned": 78.96
+  },
+  "proTeamId": 27,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Aaron",
+  "fullName": "Aaron Jones Sr.",
+  "id": 3042519,
+  "lastName": "Jones Sr.",
+  "lastNewsDate": 1786847609000,
+  "ownership": {
+   "percentOwned": 77.96
+  },
+  "proTeamId": 16,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jordan",
+  "fullName": "Jordan Addison",
+  "id": 4429205,
+  "lastName": "Addison",
+  "lastNewsDate": 1786848126000,
+  "ownership": {
+   "percentOwned": 77.62
+  },
+  "proTeamId": 16,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Isaiah",
+  "fullName": "Isaiah Likely",
+  "id": 4361050,
+  "lastName": "Likely",
+  "lastNewsDate": 1786849495000,
+  "ownership": {
+   "percentOwned": 77.39
+  },
+  "proTeamId": 19,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Makai",
+  "fullName": "Makai Lemon",
+  "id": 4870795,
+  "lastName": "Lemon",
+  "lastNewsDate": 1787150779000,
+  "lastVideoDate": 1783085583000,
+  "ownership": {
+   "percentOwned": 76.01
+  },
+  "proTeamId": 21,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Kyle",
+  "fullName": "Kyle Monangai",
+  "id": 4608686,
+  "lastName": "Monangai",
+  "lastNewsDate": 1787072001000,
+  "lastVideoDate": 1786631784000,
+  "ownership": {
+   "percentOwned": 76.01
+  },
+  "proTeamId": 3,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Josh",
+  "fullName": "Josh Downs",
+  "id": 4688813,
+  "lastName": "Downs",
+  "lastNewsDate": 1786900986000,
+  "ownership": {
+   "percentOwned": 75.69
+  },
+  "proTeamId": 11,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jordyn",
+  "fullName": "Jordyn Tyson",
+  "id": 4880281,
+  "lastName": "Tyson",
+  "lastNewsDate": 1787005909000,
+  "ownership": {
+   "percentOwned": 75.31
+  },
+  "proTeamId": 18,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jonathon",
+  "fullName": "Jonathon Brooks",
+  "id": 4678008,
+  "lastName": "Brooks",
+  "lastNewsDate": 1786836767000,
+  "ownership": {
+   "percentOwned": 75.01
+  },
+  "proTeamId": 29,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "RJ",
+  "fullName": "RJ Harvey",
+  "id": 4568490,
+  "lastName": "Harvey",
+  "lastNewsDate": 1786403705000,
+  "ownership": {
+   "percentOwned": 74.9
+  },
+  "proTeamId": 7,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Rachaad",
+  "fullName": "Rachaad White",
+  "id": 4697815,
+  "lastName": "White",
+  "lastNewsDate": 1787189413000,
+  "ownership": {
+   "percentOwned": 74.59
+  },
+  "proTeamId": 28,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Harrison",
+  "fullName": "Harrison Butker",
+  "id": 3055899,
+  "lastName": "Butker",
+  "lastNewsDate": 1784822326000,
+  "ownership": {
+   "percentOwned": 74.38
+  },
+  "proTeamId": 12,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Khalil",
+  "fullName": "Khalil Shakir",
+  "id": 4373678,
+  "lastName": "Shakir",
+  "lastNewsDate": 1786838221000,
+  "ownership": {
+   "percentOwned": 72.5
+  },
+  "proTeamId": 2,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21,
+   12,
+   14,
+   15
+  ],
+  "firstName": "Travis",
+  "fullName": "Travis Hunter",
+  "id": 4685415,
+  "lastName": "Hunter",
+  "lastNewsDate": 1786481319000,
+  "ownership": {
+   "percentOwned": 72.37
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Blake",
+  "fullName": "Blake Corum",
+  "id": 4429096,
+  "lastName": "Corum",
+  "lastNewsDate": 1786504949000,
+  "lastVideoDate": 1787152121000,
+  "ownership": {
+   "percentOwned": 72.08
+  },
+  "proTeamId": 14,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Xavier",
+  "fullName": "Xavier Worthy",
+  "id": 4683062,
+  "lastName": "Worthy",
+  "lastNewsDate": 1786986014000,
+  "ownership": {
+   "percentOwned": 71.49
+  },
+  "proTeamId": 12,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Quentin",
+  "fullName": "Quentin Johnston",
+  "id": 4429025,
+  "lastName": "Johnston",
+  "lastNewsDate": 1787083035000,
+  "ownership": {
+   "percentOwned": 70.35
+  },
+  "proTeamId": 24,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Jake",
+  "fullName": "Jake Bates",
+  "id": 4689936,
+  "lastName": "Bates",
+  "lastNewsDate": 1774471483000,
+  "ownership": {
+   "percentOwned": 70.17
+  },
+  "proTeamId": 8,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "T.J.",
+  "fullName": "T.J. Hockenson",
+  "id": 4036133,
+  "lastName": "Hockenson",
+  "lastNewsDate": 1786894659000,
+  "ownership": {
+   "percentOwned": 70.15
+  },
+  "proTeamId": 16,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Chris",
+  "fullName": "Chris Godwin Jr.",
+  "id": 3116165,
+  "lastName": "Godwin Jr.",
+  "lastNewsDate": 1786829597000,
+  "ownership": {
+   "percentOwned": 68.69
+  },
+  "proTeamId": 27,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jacory",
+  "fullName": "Jacory Croskey-Merritt",
+  "id": 4575131,
+  "lastName": "Croskey-Merritt",
+  "lastNewsDate": 1786745000000,
+  "ownership": {
+   "percentOwned": 68.68
+  },
+  "proTeamId": 28,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jayden",
+  "fullName": "Jayden Reed",
+  "id": 4362249,
+  "lastName": "Reed",
+  "lastNewsDate": 1786686578000,
+  "lastVideoDate": 1786665416000,
+  "ownership": {
+   "percentOwned": 68.28
+  },
+  "proTeamId": 9,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Kenyon",
+  "fullName": "Kenyon Sadiq",
+  "id": 5083315,
+  "lastName": "Sadiq",
+  "lastNewsDate": 1787065119000,
+  "lastVideoDate": 1784683383000,
+  "ownership": {
+   "percentOwned": 68.28
+  },
+  "proTeamId": 20,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Deebo",
+  "fullName": "Deebo Samuel Sr.",
+  "id": 3126486,
+  "lastName": "Samuel Sr.",
+  "lastNewsDate": 1786730787000,
+  "ownership": {
+   "percentOwned": 66.7
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Stefon",
+  "fullName": "Stefon Diggs",
+  "id": 2976212,
+  "lastName": "Diggs",
+  "lastNewsDate": 1786744117000,
+  "ownership": {
+   "percentOwned": 66.39
+  },
+  "proTeamId": 28,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Dalton",
+  "fullName": "Dalton Kincaid",
+  "id": 4385690,
+  "lastName": "Kincaid",
+  "lastNewsDate": 1786889478000,
+  "ownership": {
+   "percentOwned": 65.86
+  },
+  "proTeamId": 2,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jared",
+  "fullName": "Jared Goff",
+  "id": 3046779,
+  "lastName": "Goff",
+  "lastNewsDate": 1786675589000,
+  "lastVideoDate": 1786633244000,
+  "ownership": {
+   "percentOwned": 62.71
+  },
+  "proTeamId": 8,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "KC",
+  "fullName": "KC Concepcion",
+  "id": 4870653,
+  "lastName": "Concepcion",
+  "lastNewsDate": 1786842749000,
+  "lastVideoDate": 1786816632000,
+  "ownership": {
+   "percentOwned": 62.38
+  },
+  "proTeamId": 5,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Romeo",
+  "fullName": "Romeo Doubs",
+  "id": 4361432,
+  "lastName": "Doubs",
+  "lastNewsDate": 1786811480000,
+  "ownership": {
+   "percentOwned": 58.62
+  },
+  "proTeamId": 17,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Woody",
+  "fullName": "Woody Marks",
+  "id": 4429059,
+  "lastName": "Marks",
+  "lastNewsDate": 1786658709000,
+  "ownership": {
+   "percentOwned": 57.98
+  },
+  "proTeamId": 34,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Hunter",
+  "fullName": "Hunter Henry",
+  "id": 3046439,
+  "lastName": "Henry",
+  "lastNewsDate": 1786364430000,
+  "ownership": {
+   "percentOwned": 57.98
+  },
+  "proTeamId": 17,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Zach",
+  "fullName": "Zach Charbonnet",
+  "id": 4426385,
+  "lastName": "Charbonnet",
+  "lastNewsDate": 1786909936000,
+  "lastVideoDate": 1786548042000,
+  "ownership": {
+   "percentOwned": 56.75
+  },
+  "proTeamId": 26,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Kyler",
+  "fullName": "Kyler Murray",
+  "id": 3917315,
+  "lastName": "Murray",
+  "lastNewsDate": 1786465582000,
+  "lastVideoDate": 1786461839000,
+  "ownership": {
+   "percentOwned": 54.95
+  },
+  "proTeamId": 16,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jordan",
+  "fullName": "Jordan Mason",
+  "id": 4360569,
+  "lastName": "Mason",
+  "lastNewsDate": 1786847818000,
+  "ownership": {
+   "percentOwned": 54.06
+  },
+  "proTeamId": 16,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Tyler",
+  "fullName": "Tyler Loop",
+  "id": 4697745,
+  "lastName": "Loop",
+  "lastNewsDate": 1783366498000,
+  "ownership": {
+   "percentOwned": 49.16
+  },
+  "proTeamId": 33,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Baker",
+  "fullName": "Baker Mayfield",
+  "id": 3052587,
+  "lastName": "Mayfield",
+  "lastNewsDate": 1786978322000,
+  "ownership": {
+   "percentOwned": 46.85
+  },
+  "proTeamId": 27,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Alvin",
+  "fullName": "Alvin Kamara",
+  "id": 3054850,
+  "lastName": "Kamara",
+  "lastNewsDate": 1787146901000,
+  "ownership": {
+   "percentOwned": 46.06
+  },
+  "proTeamId": 18,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Isiah",
+  "fullName": "Isiah Pacheco",
+  "id": 4361529,
+  "lastName": "Pacheco",
+  "lastNewsDate": 1786371530000,
+  "ownership": {
+   "percentOwned": 42.85
+  },
+  "proTeamId": 8,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tyler",
+  "fullName": "Tyler Shough",
+  "id": 4360689,
+  "lastName": "Shough",
+  "lastNewsDate": 1786845535000,
+  "ownership": {
+   "percentOwned": 40.91
+  },
+  "proTeamId": 18,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Chris",
+  "fullName": "Chris Boswell",
+  "id": 17372,
+  "lastName": "Boswell",
+  "lastNewsDate": 1778517009000,
+  "ownership": {
+   "percentOwned": 38.19
+  },
+  "proTeamId": 23,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Rashid",
+  "fullName": "Rashid Shaheed",
+  "id": 4032473,
+  "lastName": "Shaheed",
+  "lastNewsDate": 1786927369000,
+  "ownership": {
+   "percentOwned": 37.71
+  },
+  "proTeamId": 26,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jalen",
+  "fullName": "Jalen Coker",
+  "id": 4695883,
+  "lastName": "Coker",
+  "lastNewsDate": 1786890127000,
+  "ownership": {
+   "percentOwned": 36.86
+  },
+  "proTeamId": 29,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tyjae",
+  "fullName": "Tyjae Spears",
+  "id": 4428557,
+  "lastName": "Spears",
+  "lastNewsDate": 1786683946000,
+  "ownership": {
+   "percentOwned": 33.03
+  },
+  "proTeamId": 10,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Cairo",
+  "fullName": "Cairo Santos",
+  "id": 17427,
+  "lastName": "Santos",
+  "lastNewsDate": 1783658073000,
+  "ownership": {
+   "percentOwned": 31.98
+  },
+  "proTeamId": 3,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jayden",
+  "fullName": "Jayden Higgins",
+  "id": 4877706,
+  "lastName": "Higgins",
+  "lastNewsDate": 1787156712000,
+  "ownership": {
+   "percentOwned": 31.97
+  },
+  "proTeamId": 34,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Daniel",
+  "fullName": "Daniel Jones",
+  "id": 3917792,
+  "lastName": "Jones",
+  "lastNewsDate": 1786466645000,
+  "ownership": {
+   "percentOwned": 29.78
+  },
+  "proTeamId": 11,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 5,
+  "droppable": true,
+  "eligibleSlots": [
+   17,
+   20,
+   21
+  ],
+  "firstName": "Will",
+  "fullName": "Will Reichard",
+  "id": 4567104,
+  "lastName": "Reichard",
+  "lastNewsDate": 1784822593000,
+  "ownership": {
+   "percentOwned": 29.72
+  },
+  "proTeamId": 16,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jordan",
+  "fullName": "Jordan Love",
+  "id": 4036378,
+  "lastName": "Love",
+  "lastNewsDate": 1787065558000,
+  "ownership": {
+   "percentOwned": 28.02
+  },
+  "proTeamId": 9,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jerry",
+  "fullName": "Jerry Jeudy",
+  "id": 4241463,
+  "lastName": "Jeudy",
+  "lastNewsDate": 1785352590000,
+  "ownership": {
+   "percentOwned": 27.82
+  },
+  "proTeamId": 5,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Juwan",
+  "fullName": "Juwan Johnson",
+  "id": 3929645,
+  "lastName": "Johnson",
+  "lastNewsDate": 1786934423000,
+  "ownership": {
+   "percentOwned": 26.46
+  },
+  "proTeamId": 18,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "De'Zhaun",
+  "fullName": "De'Zhaun Stribling",
+  "id": 4710714,
+  "lastName": "Stribling",
+  "lastNewsDate": 1786681749000,
+  "lastVideoDate": 1787067604000,
+  "ownership": {
+   "percentOwned": 25.58
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Calvin",
+  "fullName": "Calvin Ridley",
+  "id": 3925357,
+  "lastName": "Ridley",
+  "lastNewsDate": 1787019428000,
+  "ownership": {
+   "percentOwned": 20.25
+  },
+  "proTeamId": 10,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Ricky",
+  "fullName": "Ricky Pearsall",
+  "id": 4428209,
+  "lastName": "Pearsall",
+  "lastNewsDate": 1786633900000,
+  "ownership": {
+   "percentOwned": 19.73
+  },
+  "proTeamId": 25,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tyler",
+  "fullName": "Tyler Allgeier",
+  "id": 4373626,
+  "lastName": "Allgeier",
+  "lastNewsDate": 1786932291000,
+  "ownership": {
+   "percentOwned": 19.57
+  },
+  "proTeamId": 22,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 1,
+  "droppable": true,
+  "eligibleSlots": [
+   0,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Sam",
+  "fullName": "Sam Darnold",
+  "id": 3912547,
+  "lastName": "Darnold",
+  "lastNewsDate": 1786740421000,
+  "ownership": {
+   "percentOwned": 19.17
+  },
+  "proTeamId": 26,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   25,
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Denzel",
+  "fullName": "Denzel Boston",
+  "id": 4832800,
+  "lastName": "Boston",
+  "lastNewsDate": 1786382233000,
+  "ownership": {
+   "percentOwned": 18.93
+  },
+  "proTeamId": 5,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tank",
+  "fullName": "Tank Dell",
+  "id": 4366031,
+  "lastName": "Dell",
+  "lastNewsDate": 1786988243000,
+  "ownership": {
+   "percentOwned": 18.37
+  },
+  "proTeamId": 34,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Jalen",
+  "fullName": "Jalen McMillan",
+  "id": 4430834,
+  "lastName": "McMillan",
+  "lastNewsDate": 1787064189000,
+  "lastVideoDate": 1786638960000,
+  "ownership": {
+   "percentOwned": 18.34
+  },
+  "proTeamId": 27,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 4,
+  "droppable": true,
+  "eligibleSlots": [
+   5,
+   6,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Terrance",
+  "fullName": "Terrance Ferguson",
+  "id": 4570037,
+  "lastName": "Ferguson",
+  "lastNewsDate": 1786543803000,
+  "ownership": {
+   "percentOwned": 17.71
+  },
+  "proTeamId": 14,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Chris",
+  "fullName": "Chris Rodriguez Jr.",
+  "id": 4362619,
+  "lastName": "Rodriguez Jr.",
+  "lastNewsDate": 1786473492000,
+  "lastVideoDate": 1787149797000,
+  "ownership": {
+   "percentOwned": 17.61
+  },
+  "proTeamId": 30,
+  "universeId": 1
+ },
+ {
+  "defaultPositionId": 2,
+  "droppable": true,
+  "eligibleSlots": [
+   2,
+   3,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Brian",
+  "fullName": "Brian Robinson Jr.",
+  "id": 4241474,
+  "lastName": "Robinson Jr.",
+  "lastNewsDate": 1786761412000,
+  "ownership": {
+   "percentOwned": 17.48
+  },
+  "proTeamId": 1,
+  "universeId": 2
+ },
+ {
+  "defaultPositionId": 3,
+  "droppable": true,
+  "eligibleSlots": [
+   3,
+   4,
+   5,
+   23,
+   7,
+   20,
+   21
+  ],
+  "firstName": "Tre",
+  "fullName": "Tre Tucker",
+  "id": 4428718,
+  "lastName": "Tucker",
+  "lastNewsDate": 1786679764000,
+  "ownership": {
+   "percentOwned": 17.35
+  },
+  "proTeamId": 13,
+  "universeId": 1
+ }
+]
