@@ -450,6 +450,174 @@ def test_rerun_is_idempotent_no_new_registry_assignments(reg, cfg):
     assert first[0].chosen_uid == second[0].chosen_uid
 
 
+# ---------------------------------------------------------------------------
+# Task 9 defect fix: exact tier must honor team, per spec Tier 5
+# (normalized name + position + team). Two same-name, same-position players
+# on different teams must never silently merge into whichever was registered
+# first -- team must disambiguate them, and when it can't, the outcome must
+# fail closed to "ambiguous", never a guess.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def mike_williams_reg(cfg):
+    """Two real, distinct 'Mike Williams' WRs on different teams -- the
+    reproducer from the design spec's Tier 5 defect report."""
+    r = Registry.load(cfg)
+    lac_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Mike Williams", merge_name="mikewilliams",
+        position="WR", team_abbr="LAC", birthdate=date(1994, 10, 4),
+    )
+    nyj_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Mike Williams", merge_name="mikewilliams",
+        position="WR", team_abbr="NYJ", birthdate=date(1984, 8, 10),
+    )
+    return r, lac_uid, nyj_uid
+
+
+def test_exact_match_with_team_resolves_to_correct_player_not_first_registered(mike_williams_reg):
+    """The reproducer: a record carrying the disambiguating team must resolve
+    to THAT player, never to whichever registry entry happened to be first."""
+    r, lac_uid, nyj_uid = mike_williams_reg
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Mike Williams",
+        "merge_name": "mikewilliams", "position": "WR", "team_abbr": "NYJ",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "exact"
+    assert d.chosen_uid == nyj_uid
+    assert d.chosen_uid != lac_uid
+
+
+def test_exact_match_no_team_with_two_candidates_is_ambiguous(mike_williams_reg):
+    """Team cannot disambiguate when the source record carries no team at all
+    and multiple registry entries share (merge_name, position)."""
+    r, lac_uid, nyj_uid = mike_williams_reg
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Mike Williams",
+        "merge_name": "mikewilliams", "position": "WR", "team_abbr": "",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_exact_match_team_matches_neither_candidate_is_ambiguous(mike_williams_reg):
+    """The source team disagrees with every candidate's team -- still fails
+    closed rather than silently picking one."""
+    r, lac_uid, nyj_uid = mike_williams_reg
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Mike Williams",
+        "merge_name": "mikewilliams", "position": "WR", "team_abbr": "SEA",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_exact_match_single_candidate_no_team_still_resolves(cfg):
+    """Regression guard against over-escalation: when exactly one registry
+    entry exists for (merge_name, position), a record with NO team must
+    still resolve via exact -- most sources/most weeks carry a team, but
+    this must not become a hard requirement for the common single-candidate
+    case."""
+    r = Registry.load(cfg)
+    uid = r.get_or_assign(
+        kind="PLAYER", display_name="Marquise Brown", merge_name="marquisebrown",
+        position="WR", team_abbr="KC",
+    )
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Marquise Brown",
+        "merge_name": "marquisebrown", "position": "WR", "team_abbr": "",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "exact"
+    assert d.chosen_uid == uid
+
+
+def test_exact_match_single_candidate_stale_team_still_resolves(cfg):
+    """Regression guard: a stale/different team on the source record must not
+    block an otherwise unambiguous single-candidate match -- teams legitimately
+    change mid-season (e.g. a trade) and the registry's team_abbr is not
+    re-verified here."""
+    r = Registry.load(cfg)
+    uid = r.get_or_assign(
+        kind="PLAYER", display_name="Marquise Brown", merge_name="marquisebrown",
+        position="WR", team_abbr="KC",
+    )
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Marquise Brown",
+        "merge_name": "marquisebrown", "position": "WR", "team_abbr": "ARI",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "exact"
+    assert d.chosen_uid == uid
+
+
+def test_manual_override_beats_ambiguous_team_case(mike_williams_reg):
+    """Tier precedence: a manual override must still win even when the
+    underlying record would otherwise escalate to ambiguous at the exact tier."""
+    r, lac_uid, nyj_uid = mike_williams_reg
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Mike Williams",
+        "merge_name": "mikewilliams", "position": "WR", "team_abbr": "",
+    }])
+    overrides = {("espn", "1"): lac_uid}
+    d = resolve.resolve_source(r, recs, source="espn", overrides=overrides, aliases={})[0]
+    assert d.method == "manual"
+    assert d.chosen_uid == lac_uid
+
+
+def test_seed_match_beats_ambiguous_team_case(mike_williams_reg):
+    """Tier precedence: a seed crosswalk hit must still win even when the
+    underlying record would otherwise escalate to ambiguous at the exact tier."""
+    r, lac_uid, nyj_uid = mike_williams_reg
+    r.by_uid[nyj_uid].mfl_id = "50001"
+    seeds = pl.DataFrame({"mfl_id": ["50001"], "yahoo_id": ["123456"], "sleeper_id": [None],
+                          "espn_id": [None], "fantasypros_id": [None]})
+    seed_index = resolve.build_seed_index(r, {"seed_dynastyprocess": seeds})
+
+    recs = _records([{
+        "source_player_id": "123456", "display_name": "Mike Williams",
+        "merge_name": "mikewilliams", "position": "WR", "team_abbr": "",
+    }])
+    d = resolve.resolve_source(
+        r, recs, source="yahoo", overrides={}, aliases={}, seed_index=seed_index
+    )[0]
+    assert d.method == "seed_dynastyprocess"
+    assert d.chosen_uid == nyj_uid
+
+
+def test_all_32_dsts_still_resolve_via_dst_after_exact_tier_fix(fixtures_dir, cfg):
+    """Guards the DST tier (position == 'DST' bypasses matching entirely)
+    against any regression from the exact-tier team-keying change, for both
+    Sleeper and ESPN fixtures."""
+    r = Registry.load(cfg)
+    seed_dst_entries(r)
+
+    sleeper_payload = json.loads(
+        (fixtures_dir / "sleeper_players.json").read_text(encoding="utf-8")
+    )
+    sleeper_records = sleeper_source.to_records(sleeper_payload)
+    sleeper_dst = sleeper_records.filter(pl.col("position") == "DST")
+    sleeper_decisions = resolve.resolve_source(
+        r, sleeper_dst, source="sleeper", overrides={}, aliases={}
+    )
+    assert len(sleeper_decisions) == 32
+    assert all(d.method == "dst" and d.outcome == "resolved" for d in sleeper_decisions)
+
+    espn_payload = json.loads((fixtures_dir / "espn_players.json").read_text(encoding="utf-8"))
+    pro_teams = json.loads((fixtures_dir / "espn_pro_teams.json").read_text(encoding="utf-8"))
+    espn_records = espn_source.to_records(espn_payload, pro_teams)
+    espn_dst = espn_records.filter(pl.col("position") == "DST")
+    espn_decisions = resolve.resolve_source(r, espn_dst, source="espn", overrides={}, aliases={})
+    assert len(espn_decisions) == 32
+    assert all(d.method == "dst" and d.outcome == "resolved" for d in espn_decisions)
+
+
 def test_write_resolution_log_persists_decisions(cfg):
     from ffdraft.data.db import apply_schema, connect
 

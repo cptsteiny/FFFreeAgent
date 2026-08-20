@@ -153,10 +153,18 @@ def resolve_source(
             continue
         pool.setdefault(e.position or "", []).append(e.merge_name)
 
+    # All PLAYER candidates sharing (merge_name, position), keyed for the exact tier.
+    # Team alone never drops a candidate from consideration here -- it is only used
+    # afterwards to disambiguate when more than one candidate exists for the pair.
+    by_name_pos_all: dict[tuple[str, str], list[str]] = {}
+    # First-registered uid per (merge_name, position) -- used only by the fuzzy tier
+    # (Tier 5), which is unrelated to this fix and never consulted team_abbr before.
     by_name_pos: dict[tuple[str, str], str] = {}
     for e in reg.entries:
         if e.kind == "PLAYER" and e.merge_name:
-            by_name_pos.setdefault((e.merge_name, e.position or ""), e.player_uid)
+            key = (e.merge_name, e.position or "")
+            by_name_pos_all.setdefault(key, []).append(e.player_uid)
+            by_name_pos.setdefault(key, e.player_uid)
 
     decisions: list[Decision] = []
     for row in records.iter_rows(named=True):
@@ -204,11 +212,46 @@ def resolve_source(
                                           None, None, "resolved"))
             continue
 
-        # Tier 4 -- exact match on normalized name + position.
-        exact = by_name_pos.get((mname, position))
-        if exact:
-            decisions.append(Decision(source, spid, name, exact, "exact",
+        # Tier 4 -- exact match on normalized name + position, disambiguated by team
+        # per spec Tier 5 ("normalized name + position + team, all three matching").
+        #
+        # Disambiguation rule (deliberately asymmetric on candidate count):
+        #   - Zero candidates: fall through to fuzzy, as before.
+        #   - Exactly one candidate: resolve via exact regardless of the source
+        #     record's team_abbr (absent, stale, or mismatched). This is the
+        #     overwhelmingly common case and teams legitimately change mid-season,
+        #     so team is never allowed to veto an otherwise-unambiguous match.
+        #   - Two or more candidates: team_abbr is the only thing that can tell them
+        #     apart. If the source record's team_abbr matches EXACTLY ONE candidate's
+        #     registry team_abbr, resolve to that one via "exact". Otherwise -- no
+        #     team on the record, the team matches none of the candidates, or (in a
+        #     data anomaly) it matches more than one -- fail closed to "ambiguous"
+        #     with chosen_uid=None rather than guessing. The candidate uids are
+        #     recorded via runner_up_uid (first other candidate, sorted for
+        #     determinism) so the review list has something to show; runner_up_score
+        #     is left None since there is no fuzzy score here, only a name/position
+        #     tie needing human review.
+        name_pos_key = (mname, position)
+        candidate_uids = by_name_pos_all.get(name_pos_key, [])
+        record_team = (row.get("team_abbr") or "").strip().upper()
+
+        if len(candidate_uids) == 1:
+            decisions.append(Decision(source, spid, name, candidate_uids[0], "exact",
                                       METHOD_CONFIDENCE["exact"], None, None, "resolved"))
+            continue
+        elif len(candidate_uids) > 1:
+            team_matches = [
+                uid for uid in candidate_uids
+                if (reg.by_uid[uid].team_abbr or "").strip().upper() == record_team
+            ] if record_team else []
+            if len(team_matches) == 1:
+                decisions.append(Decision(source, spid, name, team_matches[0], "exact",
+                                          METHOD_CONFIDENCE["exact"], None, None, "resolved"))
+            else:
+                sorted_candidates = sorted(candidate_uids)
+                decisions.append(Decision(source, spid, name, None, "exact",
+                                          METHOD_CONFIDENCE["exact"],
+                                          sorted_candidates[0], None, "ambiguous"))
             continue
 
         # Tier 5 -- fuzzy, position-gated and margin-tested.
