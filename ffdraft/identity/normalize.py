@@ -5,6 +5,7 @@ import csv
 import re
 import unicodedata
 from functools import lru_cache
+from pathlib import Path
 
 from ffdraft.config import Config
 
@@ -36,11 +37,12 @@ def normalize_position(s: str) -> str:
     return _POSITION_MAP.get(key, key)
 
 
-@lru_cache(maxsize=1)
-def _team_map() -> dict[str, str]:
-    from pathlib import Path
+def _default_teams_path() -> Path:
+    return Path(__file__).resolve().parents[2] / "data" / "registry" / "teams.csv"
 
-    path = Path(__file__).resolve().parents[2] / "data" / "registry" / "teams.csv"
+
+@lru_cache(maxsize=None)
+def _team_map_for_path(path: Path) -> dict[str, str]:
     mapping: dict[str, str] = {}
     if path.exists():
         with path.open(newline="", encoding="utf-8") as fh:
@@ -49,9 +51,15 @@ def _team_map() -> dict[str, str]:
     return mapping
 
 
-def normalize_team(s: str) -> str:
+def _clear_team_map_cache() -> None:
+    """Force a re-read of teams.csv on next lookup. Intended for tests."""
+    _team_map_for_path.cache_clear()
+
+
+def normalize_team(s: str, cfg: Config | None = None) -> str:
+    path = cfg.registry_dir / "teams.csv" if cfg is not None else _default_teams_path()
     key = s.strip().upper()
-    return _team_map().get(key, key)
+    return _team_map_for_path(path).get(key, key)
 
 
 def load_aliases(cfg: Config) -> dict[str, str]:

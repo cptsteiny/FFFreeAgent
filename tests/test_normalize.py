@@ -48,6 +48,47 @@ def test_normalize_team(raw, expected):
     assert nz.normalize_team(raw) == expected
 
 
+def _write_teams_csv(cfg, rows: dict[str, str]) -> None:
+    path = cfg.registry_dir / "teams.csv"
+    with path.open("w", newline="", encoding="utf-8") as fh:
+        fh.write("variant,canonical\n")
+        for variant, canonical in rows.items():
+            fh.write(f"{variant},{canonical}\n")
+
+
+def test_normalize_team_honors_cfg_registry(cfg):
+    _write_teams_csv(cfg, {"ZZZ": "QQQ"})
+    nz._clear_team_map_cache()
+    assert nz.normalize_team("ZZZ", cfg) == "QQQ"
+
+
+def test_normalize_team_cache_isolated_between_cfgs(cfg, tmp_path):
+    from ffdraft.config import load_config
+
+    _write_teams_csv(cfg, {"ZZZ": "QQQ"})
+    nz._clear_team_map_cache()
+
+    other_root = tmp_path / "other"
+    other_root.mkdir()
+    other_cfg = load_config(root=other_root)
+    _write_teams_csv(other_cfg, {"ZZZ": "YYY"})
+    nz._clear_team_map_cache()
+
+    assert nz.normalize_team("ZZZ", cfg) == "QQQ"
+    assert nz.normalize_team("ZZZ", other_cfg) == "YYY"
+
+
+def test_normalize_team_no_cfg_backward_compatible():
+    nz._clear_team_map_cache()
+    assert nz.normalize_team("OAK") == "LV"
+
+
+def test_normalize_team_missing_csv_passthrough(cfg):
+    (cfg.registry_dir / "teams.csv").unlink(missing_ok=True)
+    nz._clear_team_map_cache()
+    assert nz.normalize_team("ZZZ", cfg) == "ZZZ"
+
+
 def test_alias_applies_before_matching(cfg):
     aliases = nz.load_aliases(cfg)
     assert nz.apply_alias("hollywoodbrown", aliases) == "marquisebrown"
