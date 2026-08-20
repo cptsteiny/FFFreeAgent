@@ -37,7 +37,10 @@ def normalize_position(s: str) -> str:
     return _POSITION_MAP.get(key, key)
 
 
+@lru_cache(maxsize=1)
 def _default_teams_path() -> Path:
+    # Cached: Path.resolve() touches the filesystem, and this runs per row
+    # inside map_elements lambdas over thousands of players.
     return Path(__file__).resolve().parents[2] / "data" / "registry" / "teams.csv"
 
 
@@ -54,6 +57,7 @@ def _team_map_for_path(path: Path) -> dict[str, str]:
 def _clear_team_map_cache() -> None:
     """Force a re-read of teams.csv on next lookup. Intended for tests."""
     _team_map_for_path.cache_clear()
+    _default_teams_path.cache_clear()
 
 
 def normalize_team(s: str, cfg: Config | None = None) -> str:
