@@ -1,0 +1,90 @@
+"""The review list. An unresolved player must cost sixty seconds, not a research task."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ffdraft.identity.resolve import Decision
+
+#: Resolved fuzzy matches below this confidence are surfaced for audit.
+LOW_CONFIDENCE_THRESHOLD = 0.80
+
+_SEVERITY_ORDER = {"blocking": 0, "ambiguous": 1, "low_confidence": 2, "informational": 3}
+
+
+@dataclass(frozen=True)
+class ReviewItem:
+    severity: str
+    source: str
+    source_player_id: str
+    source_name: str
+    reason: str
+    override_line: str
+
+
+def build_review(
+    decisions: list[Decision],
+    draft_relevant_ids: set[tuple[str, str]] | None = None,
+) -> list[ReviewItem]:
+    """Group escalated Decisions into a human-actionable review list.
+
+    `draft_relevant_ids=None` means "no relevance data available yet" -- e.g. before
+    Task 16 supplies real ADP data. Treated the same as an empty set: nothing is
+    draft-relevant, so unresolved players fall to `informational` rather than
+    `blocking`. This is deliberate -- `blocking` is the exit criterion `ffdraft doctor`
+    gates on, and defaulting every unresolved player to blocking (with no ADP data to
+    tell relevant from irrelevant) would make the gate permanently unpassable. Until
+    relevance data exists, the review list is informational-only for unresolved
+    players; ambiguous and low_confidence items still surface regardless, since those
+    severities do not depend on draft relevance.
+    """
+    relevant = draft_relevant_ids if draft_relevant_ids is not None else set()
+    items: list[ReviewItem] = []
+
+    for d in decisions:
+        key = (d.source, d.source_player_id)
+        override = f"{d.source},{d.source_player_id},<player_uid>,{d.source_name}"
+
+        if d.outcome == "unresolved":
+            severity = "blocking" if key in relevant else "informational"
+            reason = f"no match above {d.confidence:.2f}"
+        elif d.outcome == "ambiguous":
+            severity = "ambiguous"
+            if d.runner_up_score is not None:
+                reason = (
+                    f"near-tie: best {d.confidence:.2f} vs runner-up "
+                    f"{d.runner_up_uid} ({d.runner_up_score / 100:.2f})"
+                )
+            else:
+                reason = f"name/position tie: candidates include {d.runner_up_uid}"
+        elif (
+            d.outcome == "resolved"
+            and d.method == "fuzzy"
+            and d.confidence < LOW_CONFIDENCE_THRESHOLD
+        ):
+            severity = "low_confidence"
+            reason = f"fuzzy accepted at {d.confidence:.2f} -> {d.chosen_uid}"
+        else:
+            continue
+
+        items.append(
+            ReviewItem(severity, d.source, d.source_player_id, d.source_name, reason, override)
+        )
+
+    items.sort(key=lambda i: (_SEVERITY_ORDER[i.severity], i.source, i.source_player_id))
+    return items
+
+
+def render_review(items: list[ReviewItem]) -> str:
+    if not items:
+        return "Review list is empty -- every player resolved confidently."
+
+    lines: list[str] = []
+    current: str | None = None
+    for item in items:
+        if item.severity != current:
+            current = item.severity
+            count = sum(1 for i in items if i.severity == current)
+            lines.append(f"\n=== {item.severity} ({count}) ===")
+        lines.append(f"  [{item.source}:{item.source_player_id}] {item.source_name} -- {item.reason}")
+        lines.append(f"      override: {item.override_line}")
+    return "\n".join(lines).strip()
