@@ -1,0 +1,44 @@
+import pytest
+
+from ffdraft.identity import dst
+
+
+def test_there_are_exactly_32_teams():
+    assert len(dst.DST_TEAMS) == 32
+
+
+def test_team_abbrs_are_unique():
+    abbrs = [t.team_abbr for t in dst.DST_TEAMS]
+    assert len(set(abbrs)) == 32
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("New York Giants", "NYG"),
+        ("NYG", "NYG"),
+        ("Giants D/ST", "NYG"),
+        ("New York Giants DST", "NYG"),
+        ("Kansas City Chiefs", "KC"),
+        ("KAN", "KC"),
+        ("Washington Commanders", "WAS"),
+        ("WSH", "WAS"),
+        ("Jacksonville Jaguars", "JAX"),
+        ("JAC", "JAX"),
+        ("Los Angeles Rams", "LAR"),
+        ("LA", "LAR"),
+    ],
+)
+def test_lookup_dst_handles_source_variants(text, expected):
+    found = dst.lookup_dst(text)
+    assert found is not None
+    assert found.team_abbr == expected
+
+
+def test_lookup_dst_returns_none_for_a_real_player():
+    assert dst.lookup_dst("Josh Allen") is None
+
+
+def test_every_team_resolves_from_its_own_display_name():
+    for team in dst.DST_TEAMS:
+        assert dst.lookup_dst(team.display_name) is team
