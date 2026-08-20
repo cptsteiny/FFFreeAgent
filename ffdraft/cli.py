@@ -46,8 +46,20 @@ _NOT_BUILT_MSG = (
 
 def _ctx():
     cfg = load_config()
-    con = db.connect(cfg)
-    db.apply_schema(con)
+    try:
+        con = db.connect(cfg)
+        db.apply_schema(con)
+    except Exception as exc:
+        # A corrupt or unreadable cache file otherwise dumps a raw traceback from
+        # every command, doctor included -- the opposite of a preflight. The DB is
+        # only a cache (Parquet snapshots are truth), so say so and name the file.
+        typer.echo(f"Cannot open the database at {cfg.db_path}:")
+        typer.echo(f"  {type(exc).__name__}: {exc}")
+        typer.echo(
+            "The DuckDB file is a rebuildable cache -- delete it and re-run to"
+            " recreate it from the Parquet snapshots."
+        )
+        raise typer.Exit(1) from exc
     # Retention runs on every invocation so the 24h rule holds without anyone remembering it.
     retention.purge_expired(cfg, con)
     return cfg, con
@@ -71,6 +83,13 @@ def coverage_report(con) -> dict:
     }
 
 
+#: The modules Tasks 12/13 will provide. Absence of exactly these means
+#: "not built yet"; any other missing module is a real bug.
+_YAHOO_MODULE_NAMES = frozenset(
+    {"ffdraft.auth", "ffdraft.auth.yahoo_oauth", "ffdraft.auth.token_store"}
+)
+
+
 def _yahoo_auth_modules():
     """Lazily import the Task 12/13 modules. Returns None if they don't exist yet.
 
@@ -82,7 +101,14 @@ def _yahoo_auth_modules():
     try:
         from ffdraft.auth import yahoo_oauth as yo
         from ffdraft.auth.token_store import TokenStore
-    except ModuleNotFoundError:
+    except ModuleNotFoundError as exc:
+        # Only "the Task 12/13 modules are absent" means not-built-yet. A bare
+        # `except ModuleNotFoundError` also swallows a genuine bug INSIDE those
+        # modules once they exist -- a typo'd import or a missing dependency
+        # would be reported as "needs a Yahoo credential", sending the reader
+        # after the wrong problem. Anything else re-raises.
+        if exc.name not in _YAHOO_MODULE_NAMES:
+            raise
         return None
     return yo, TokenStore
 
@@ -271,9 +297,16 @@ def doctor() -> None:
                 typer.echo(f"  token                  expired={bundle.is_expired()} "
                            f"scope={bundle.granted_scope or '(none)'}")
 
-        typer.echo(f"  league.toml            {'ok' if cfg.league_toml.exists() else 'MISSING'}")
-        if not cfg.league_toml.exists():
-            problems.append("league.toml")
+            # Only gate on league.toml once the Yahoo modules actually exist.
+            # `league pull` is the only way to create it, so flagging it while
+            # Tasks 12-15 are unbuilt reports NOT READY for something the reader
+            # cannot fix today -- staging credentials early would turn doctor
+            # permanently red.
+            typer.echo(
+                f"  league.toml            {'ok' if cfg.league_toml.exists() else 'MISSING'}"
+            )
+            if not cfg.league_toml.exists():
+                problems.append("league.toml")
 
     snaps = con.execute("SELECT count(*) FROM snapshot_log WHERE status = 'ok'").fetchone()[0]
     typer.echo(f"  live snapshots         {snaps}")

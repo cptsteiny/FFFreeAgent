@@ -1,6 +1,7 @@
 import pytest
 from typer.testing import CliRunner
 
+from ffdraft import cli
 from ffdraft.cli import app, coverage_report
 from ffdraft.data import db
 
@@ -176,3 +177,71 @@ def test_no_command_prints_a_secret_value(cfg, monkeypatch):
         assert "super-secret-client-id-value" not in result.stdout
         assert "super-secret-value" not in result.stdout
         assert "super-secret-fp-key" not in result.stdout
+
+
+def test_lazy_import_does_not_swallow_a_real_bug(monkeypatch):
+    """A bug INSIDE a Task 12/13 module must surface, not read as "not built".
+
+    A bare `except ModuleNotFoundError` also catches a typo'd import or a missing
+    dependency inside a real ffdraft.auth module once it exists, reporting it as
+    "needs a Yahoo credential" and sending the reader after the wrong problem.
+    """
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name.startswith("ffdraft.auth"):
+            raise ModuleNotFoundError(
+                "No module named 'some_missing_dependency'",
+                name="some_missing_dependency",
+            )
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    with pytest.raises(ModuleNotFoundError, match="some_missing_dependency"):
+        cli._yahoo_auth_modules()
+
+
+def test_lazy_import_reports_absence_as_not_built(monkeypatch):
+    """The genuinely-absent case still returns None rather than raising."""
+    import builtins
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name.startswith("ffdraft.auth"):
+            raise ModuleNotFoundError(
+                "No module named 'ffdraft.auth'", name="ffdraft.auth"
+            )
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    assert cli._yahoo_auth_modules() is None
+
+
+def test_doctor_is_clean_when_credentials_are_staged_before_the_code_exists(monkeypatch):
+    """Staging Yahoo credentials early must not make doctor permanently red.
+
+    `league.toml` can only be created by `league pull`, which needs Tasks 12-15.
+    Gating on it whenever credentials merely exist reported NOT READY for a
+    condition the reader cannot fix today.
+    """
+    monkeypatch.setenv("YAHOO_CLIENT_ID", "staged-early")
+    monkeypatch.setenv("YAHOO_CLIENT_SECRET", "staged-early")
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0, result.stdout
+    assert "league.toml" not in result.stdout
+    assert "auth code is not built yet" in result.stdout
+
+
+def test_a_corrupt_database_fails_readably(tmp_path, monkeypatch):
+    """A corrupt cache file must not dump a raw traceback from every command."""
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "data" / "ffdraft.duckdb").write_text("not a duckdb file", encoding="utf-8")
+
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert "Cannot open the database" in result.stdout
+    assert "rebuildable cache" in result.stdout
