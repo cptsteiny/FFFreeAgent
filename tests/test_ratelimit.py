@@ -1,3 +1,6 @@
+import logging
+import threading
+
 import httpx
 import pytest
 import respx
@@ -253,3 +256,198 @@ def test_successful_first_attempt_sleeps_only_for_bucket_not_backoff():
 
     assert resp.status_code == 200
     assert slept == []
+
+
+def _raising_sleep(seconds):
+    """Mirrors real time.sleep: raises on negative input."""
+    if seconds < 0:
+        raise ValueError("sleep length must be non-negative")
+    return None
+
+
+@respx.mock
+def test_negative_retry_after_never_reaches_sleep():
+    """A malicious/buggy Retry-After of -5 must never be passed to sleep() raw."""
+    calls = {"n": 0}
+
+    def responder(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "-5"})
+        return httpx.Response(200, json={})
+
+    respx.get("https://example.test/negretry").mock(side_effect=responder)
+    lim = ratelimit.RateLimiter(1000, 1000, 10_000, sleep=lambda s: None)
+
+    with httpx.Client() as client:
+        resp = ratelimit.request_with_backoff(
+            client, "GET", "https://example.test/negretry",
+            limiter=lim, sleep=_raising_sleep,
+        )
+
+    assert resp.status_code == 200
+
+
+@respx.mock
+def test_retry_after_above_ceiling_is_clamped():
+    calls = {"n": 0}
+
+    def responder(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "86400"})
+        return httpx.Response(200, json={})
+
+    respx.get("https://example.test/hugeretry").mock(side_effect=responder)
+    lim = ratelimit.RateLimiter(1000, 1000, 10_000, sleep=lambda s: None)
+    slept: list[float] = []
+
+    with httpx.Client() as client:
+        resp = ratelimit.request_with_backoff(
+            client, "GET", "https://example.test/hugeretry",
+            limiter=lim, sleep=slept.append,
+        )
+
+    assert resp.status_code == 200
+    assert slept == [ratelimit.MAX_RETRY_AFTER]
+    assert ratelimit.MAX_RETRY_AFTER < 86400
+
+
+@respx.mock
+def test_bad_hostname_connect_error_fails_fast():
+    """A DNS/connection failure to a typo'd host is a config error, not throttling --
+    it must NOT burn through max_retries with escalating sleeps."""
+    calls = {"n": 0}
+
+    def responder(request):
+        calls["n"] += 1
+        raise httpx.ConnectError("Name or service not known", request=request)
+
+    respx.get("https://nonexistent.invalid.example/x").mock(side_effect=responder)
+    lim = ratelimit.RateLimiter(1000, 1000, 10_000, sleep=lambda s: None)
+    slept: list[float] = []
+
+    with httpx.Client() as client:
+        with pytest.raises(httpx.ConnectError):
+            ratelimit.request_with_backoff(
+                client, "GET", "https://nonexistent.invalid.example/x",
+                limiter=lim, max_retries=5, sleep=slept.append,
+            )
+
+    assert calls["n"] == 1
+    assert slept == []
+
+
+@respx.mock
+def test_connect_timeout_still_backs_off_as_throttle_symptom():
+    calls = {"n": 0}
+
+    def responder(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise httpx.ConnectTimeout("timed out", request=request)
+        return httpx.Response(200, json={"ok": True})
+
+    respx.get("https://example.test/slowconnect").mock(side_effect=responder)
+    lim = ratelimit.RateLimiter(1000, 1000, 10_000, sleep=lambda s: None)
+    slept: list[float] = []
+
+    with httpx.Client() as client:
+        resp = ratelimit.request_with_backoff(
+            client, "GET", "https://example.test/slowconnect",
+            limiter=lim, sleep=slept.append,
+        )
+
+    assert resp.status_code == 200
+    assert calls["n"] == 2
+    assert slept and slept[0] > 0
+
+
+@respx.mock
+def test_rate_limit_exceeded_chains_original_exception():
+    respx.get("https://example.test/chained").mock(
+        side_effect=httpx.RemoteProtocolError("Server disconnected")
+    )
+    lim = ratelimit.RateLimiter(1000, 1000, 10_000, sleep=lambda s: None)
+
+    with httpx.Client() as client:
+        with pytest.raises(ratelimit.RateLimitExceeded) as excinfo:
+            ratelimit.request_with_backoff(
+                client, "GET", "https://example.test/chained",
+                limiter=lim, max_retries=1, sleep=lambda s: None,
+            )
+
+    assert excinfo.value.__cause__ is not None
+    assert isinstance(excinfo.value.__cause__, httpx.RemoteProtocolError)
+
+
+def test_hourly_cap_wait_emits_observable_warning(caplog):
+    clock = FakeClock()
+    lim = ratelimit.RateLimiter(rate_per_sec=1000, burst=1000, hourly_cap=3,
+                                sleep=clock.sleep, clock=clock)
+    for _ in range(3):
+        lim.acquire()
+
+    with caplog.at_level(logging.WARNING, logger="ffdraft.data.ratelimit"):
+        lim.acquire()
+
+    assert clock.now > 0
+    assert any("hourly" in rec.message.lower() for rec in caplog.records)
+
+
+def test_concurrent_acquires_do_not_exceed_configured_rate():
+    """N threads sharing one limiter with burst=1 must be serialized by the
+    token bucket: only one thread may see a fresh token before it is
+    consumed. A racy check-then-act lets multiple threads pass the
+    `tokens < 1.0` check before either decrements, over-granting acquires.
+
+    The clock never advances (rate_per_sec is irrelevant here since sleep
+    is a barrier, not a real wait), so every thread after the first must
+    be forced through the wait path and NONE may slip through early --
+    a broken implementation lets more than 1 thread acquire before any
+    thread reaches the barrier.
+    """
+    # burst=1 grants exactly 1 caller a free token with no wait; the other
+    # 5 must each go through the wait path, so the barrier is sized for 5.
+    barrier = threading.Barrier(5, timeout=5)
+    entered_wait = {"n": 0}
+    entered_lock = threading.Lock()
+    max_concurrent_pre_decrement = {"n": 0}
+
+    def barrier_sleep(seconds):
+        # Every thread that needs to wait announces itself, then all
+        # rendezvous here together -- this forces maximum overlap in the
+        # check-then-act window if the implementation is unsynchronized.
+        with entered_lock:
+            entered_wait["n"] += 1
+            max_concurrent_pre_decrement["n"] = max(
+                max_concurrent_pre_decrement["n"], entered_wait["n"]
+            )
+        barrier.wait()
+
+    lim = ratelimit.RateLimiter(
+        rate_per_sec=1 / 1.5, burst=1, hourly_cap=10_000, sleep=barrier_sleep,
+    )
+
+    acquired_count = {"n": 0}
+    count_lock = threading.Lock()
+
+    def worker():
+        lim.acquire()
+        with count_lock:
+            acquired_count["n"] += 1
+
+    threads = [threading.Thread(target=worker) for _ in range(6)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+
+    assert not any(t.is_alive() for t in threads)
+    assert acquired_count["n"] == 6
+    # burst=1 means exactly 1 acquire is free; the other 5 must each have
+    # gone through the wait-for-a-token path. If the token decrement is
+    # racy, fewer than 5 threads would reach the sleep barrier because
+    # more than 1 thread incorrectly took the "fast path" fast, and the
+    # barrier (sized for exactly 5 waiters) would deadlock/timeout instead.
+    assert entered_wait["n"] == 5
