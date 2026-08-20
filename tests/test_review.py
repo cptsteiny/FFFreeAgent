@@ -136,3 +136,25 @@ def test_render_is_deterministic():
     out1 = render_review(build_review(decisions, draft_relevant_ids={("espn", "1")}))
     out2 = render_review(build_review(decisions, draft_relevant_ids={("espn", "1")}))
     assert out1 == out2
+
+
+def test_reasons_name_the_real_thresholds_and_keep_one_score_scale():
+    """Reason text is read under draft-day time pressure; it must not mislead.
+
+    Two earlier bugs: unresolved printed "no match above 0.00" (that is the
+    decision's confidence, not a threshold, and reads as one), and the near-tie
+    reason printed the 0-100 rapidfuzz runner-up score rescaled to 0-1 next to a
+    0.00 "best" -- so the runner-up appeared to have won.
+    """
+    unresolved = _d(outcome="unresolved", runner_up_uid="p00050", runner_up_score=71.4)
+    near_tie = _d(outcome="ambiguous", runner_up_uid="p00042", runner_up_score=89.5)
+
+    reasons = {i.source_player_id: i.reason for i in build_review([unresolved])}
+    text = next(iter(reasons.values()))
+    assert "0.00" not in text
+    assert "88" in text and "71.4" in text
+
+    tie_reason = build_review([near_tie])[0].reason
+    assert "89.5" in tie_reason, "runner-up score must stay on the 0-100 scale"
+    assert "0.90" not in tie_reason
+    assert "5" in tie_reason, "the margin that triggered escalation should be named"

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from ffdraft.identity.resolve import Decision
+from ffdraft.identity.resolve import FUZZY_MIN_MARGIN, FUZZY_MIN_SCORE, Decision
 
 #: Resolved fuzzy matches below this confidence are surfaced for audit.
 LOW_CONFIDENCE_THRESHOLD = 0.80
@@ -46,13 +46,24 @@ def build_review(
 
         if d.outcome == "unresolved":
             severity = "blocking" if key in relevant else "informational"
-            reason = f"no match above {d.confidence:.2f}"
+            # `confidence` is 0.0 on an unresolved decision, so printing it reads as
+            # a threshold the reader might mistake for the real floor. Name the floor.
+            if d.runner_up_score is not None:
+                reason = (
+                    f"best candidate {d.runner_up_uid} scored "
+                    f"{d.runner_up_score:.1f}, below the {FUZZY_MIN_SCORE:.0f} floor"
+                )
+            else:
+                reason = f"no candidate reached the {FUZZY_MIN_SCORE:.0f} score floor"
         elif d.outcome == "ambiguous":
             severity = "ambiguous"
             if d.runner_up_score is not None:
+                # Both are rapidfuzz 0-100 scores. Do not rescale one of them to a
+                # 0-1 confidence: printing "best 0.00 vs runner-up 0.90" reads as if
+                # the runner-up won.
                 reason = (
-                    f"near-tie: best {d.confidence:.2f} vs runner-up "
-                    f"{d.runner_up_uid} ({d.runner_up_score / 100:.2f})"
+                    f"near-tie within the {FUZZY_MIN_MARGIN:.0f}-point margin: "
+                    f"runner-up {d.runner_up_uid} scored {d.runner_up_score:.1f}"
                 )
             else:
                 reason = f"name/position tie: candidates include {d.runner_up_uid}"
