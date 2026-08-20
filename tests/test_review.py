@@ -1,4 +1,7 @@
-from ffdraft.identity.resolve import Decision, load_overrides
+import csv
+import io
+
+from ffdraft.identity.resolve import Decision, load_overrides, load_overrides
 from ffdraft.identity.review import build_review, render_review
 
 
@@ -158,3 +161,32 @@ def test_reasons_name_the_real_thresholds_and_keep_one_score_scale():
     assert "89.5" in tie_reason, "runner-up score must stay on the 0-100 scale"
     assert "0.90" not in tie_reason
     assert "5" in tie_reason, "the margin that triggered escalation should be named"
+
+
+def test_override_line_survives_a_comma_in_the_player_name(cfg):
+    """Suffix-comma names ("Smith, Jr.") are common on real rosters.
+
+    Interpolating the name unescaped split the row into five fields. It happened
+    to still load, but only because the load-bearing player_uid column precedes
+    the note column -- correctness by column order is not correctness.
+    """
+    item = build_review([_d(source_name="Smith, Jr.", source_player_id="7")])[0]
+
+    fields = next(csv.reader(io.StringIO(item.override_line)))
+    assert len(fields) == 4, f"expected 4 CSV fields, got {fields}"
+    assert fields[3] == "Smith, Jr."
+
+    path = cfg.registry_dir / "manual_overrides.csv"
+    path.write_text(
+        "source,source_player_id,player_uid,note\n"
+        + item.override_line.replace("<player_uid>", "p00007")
+        + "\n",
+        encoding="utf-8",
+    )
+    assert load_overrides(cfg) == {("espn", "7"): "p00007"}
+
+
+def test_ambiguous_without_a_recorded_candidate_does_not_print_none():
+    """An ambiguous decision carrying no runner_up must not render the word None."""
+    item = build_review([_d(outcome="ambiguous", method="exact", runner_up_uid=None)])[0]
+    assert "None" not in item.reason

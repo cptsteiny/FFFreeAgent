@@ -1,6 +1,8 @@
 """The review list. An unresolved player must cost sixty seconds, not a research task."""
 from __future__ import annotations
 
+import csv
+import io
 from dataclasses import dataclass
 
 from ffdraft.identity.resolve import FUZZY_MIN_MARGIN, FUZZY_MIN_SCORE, Decision
@@ -19,6 +21,21 @@ class ReviewItem:
     source_name: str
     reason: str
     override_line: str
+
+
+def _override_line(d: Decision) -> str:
+    """Emit one `manual_overrides.csv` row, quoted by the csv module.
+
+    Names are not safe to interpolate: suffix-comma names ("Smith, Jr.") are common
+    on real rosters and split the row into five fields. That currently corrupts only
+    the trailing `note` column -- load-bearing `player_uid` precedes it -- so it
+    survives by column order alone, which is not something to rely on.
+    """
+    buf = io.StringIO()
+    csv.writer(buf, lineterminator="").writerow(
+        [d.source, d.source_player_id, "<player_uid>", d.source_name or ""]
+    )
+    return buf.getvalue()
 
 
 def build_review(
@@ -42,7 +59,7 @@ def build_review(
 
     for d in decisions:
         key = (d.source, d.source_player_id)
-        override = f"{d.source},{d.source_player_id},<player_uid>,{d.source_name}"
+        override = _override_line(d)
 
         if d.outcome == "unresolved":
             severity = "blocking" if key in relevant else "informational"
@@ -66,7 +83,11 @@ def build_review(
                     f"runner-up {d.runner_up_uid} scored {d.runner_up_score:.1f}"
                 )
             else:
-                reason = f"name/position tie: candidates include {d.runner_up_uid}"
+                reason = (
+                    f"name/position tie: candidates include {d.runner_up_uid}"
+                    if d.runner_up_uid
+                    else "name/position tie: no candidate recorded"
+                )
         elif (
             d.outcome == "resolved"
             and d.method == "fuzzy"
