@@ -76,3 +76,39 @@ def test_reference_snapshot_has_no_purge_after(cfg, con):
         cfg, con, "nflverse", "playerids", df, retention_class="reference"
     )
     assert meta.purge_after is None
+
+
+def test_two_writes_same_second_do_not_collide(cfg, con):
+    """Regression: two snapshots written within the same wall-clock second must
+    land in different directories, and each must remain independently readable
+    with its own row_count/sha256 matching its own file on disk."""
+    now = datetime(2026, 8, 18, 12, 0, 0, tzinfo=timezone.utc)
+    df1 = pl.DataFrame({"player_id": ["1", "2"]})
+    df2 = pl.DataFrame({"player_id": ["1", "2", "3"]})
+
+    meta1 = snapshot.write_snapshot(
+        cfg, con, "sleeper", "players", df1, retention_class="reference", now=now
+    )
+    meta2 = snapshot.write_snapshot(
+        cfg, con, "sleeper", "players", df2, retention_class="reference", now=now
+    )
+
+    assert meta1.path != meta2.path
+
+    back1 = snapshot.read_snapshot(cfg.root / meta1.path / "data.parquet")
+    back2 = snapshot.read_snapshot(cfg.root / meta2.path / "data.parquet")
+    assert back1.height == meta1.row_count == 2
+    assert back2.height == meta2.row_count == 3
+
+    import hashlib
+    assert hashlib.sha256((cfg.root / meta1.path / "data.parquet").read_bytes()).hexdigest() == meta1.sha256
+    assert hashlib.sha256((cfg.root / meta2.path / "data.parquet").read_bytes()).hexdigest() == meta2.sha256
+
+
+def test_write_snapshot_rejects_naive_now(cfg, con):
+    df = pl.DataFrame({"player_id": ["1"]})
+    with pytest.raises(ValueError, match="naive|tzinfo|timezone"):
+        snapshot.write_snapshot(
+            cfg, con, "sleeper", "players", df, retention_class="reference",
+            now=datetime(2026, 8, 18, 12, 0),
+        )

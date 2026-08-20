@@ -12,7 +12,7 @@ import duckdb
 import polars as pl
 
 from ffdraft.config import Config
-from ffdraft.data.retention import RETENTION_CLASSES, compute_purge_after
+from ffdraft.data.retention import RETENTION_CLASSES, compute_purge_after, require_aware
 
 __all__ = ["SnapshotMeta", "write_snapshot", "read_snapshot", "RETENTION_CLASSES"]
 
@@ -46,10 +46,16 @@ def write_snapshot(
         raise ValueError(f"unknown retention_class: {retention_class!r}")
 
     pulled_at = now or datetime.now(timezone.utc)
+    require_aware(pulled_at, "now")
+    snapshot_id = str(uuid.uuid4())
     stamp = pulled_at.strftime("%Y%m%dT%H%M%SZ")
-    rel = Path("data") / "snapshots" / source / entity / stamp
+    rel = Path("data") / "snapshots" / source / entity / f"{stamp}-{snapshot_id[:8]}"
     outdir = Path(cfg.root) / rel
-    outdir.mkdir(parents=True, exist_ok=True)
+    if outdir.exists():
+        raise FileExistsError(
+            f"snapshot directory already exists, refusing to overwrite: {outdir}"
+        )
+    outdir.mkdir(parents=True)
 
     parquet_path = outdir / "data.parquet"
     df.write_parquet(parquet_path)
@@ -59,7 +65,7 @@ def write_snapshot(
         (outdir / "raw.json").write_bytes(raw)
 
     meta = SnapshotMeta(
-        snapshot_id=str(uuid.uuid4()),
+        snapshot_id=snapshot_id,
         source=source,
         entity=entity,
         pulled_at=pulled_at,
