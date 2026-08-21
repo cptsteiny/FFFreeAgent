@@ -295,6 +295,53 @@ def test_fantasypros_pull_also_snapshots_adp(cfg, con, client, limiter, fixtures
 
 
 @respx.mock
+def test_adp_outage_does_not_lose_the_players_snapshot(cfg, con, client, limiter, fixtures_dir):
+    """A rankings-endpoint outage must not destroy the players snapshot that
+    was already fetched successfully. FantasyPros is the ONLY source of
+    draft-relevance (ADP) data, and its players frame is what resolve_all and
+    the whole coverage measurement consume -- losing it to an unrelated
+    endpoint's failure would be the worst single-source outage available.
+    The players fetch/snapshot must happen (and succeed) independently of the
+    ADP fetch, and the ADP failure must be visible on the PullResult rather
+    than silently swallowed or allowed to blow up the whole source."""
+    players_payload = json.loads((fixtures_dir / "fp_players.json").read_text())
+    respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
+        return_value=httpx.Response(200, json=players_payload)
+    )
+    respx.get("https://api.fantasypros.com/public/v2/json/nfl/2026/consensus-rankings").mock(
+        return_value=httpx.Response(503)
+    )
+
+    results = pipeline.pull_all(
+        cfg, con, client=client, season=2026, limiter=limiter, api_key="KEY",
+        sources=["fantasypros"],
+    )
+
+    assert len(results) == 1
+    result = results[0]
+    # The source as a whole must NOT be reported as failed -- players still
+    # came through fine, so `error` (the total-failure field pull_all's
+    # per-source catch would set) must stay None.
+    assert result.error is None, f"fantasypros reported as a total failure: {result.error}"
+    # The ADP failure must be visible somewhere on the result, not silent.
+    assert getattr(result, "adp_error", None) is not None
+    assert "503" in result.adp_error or "consensus" in result.adp_error.lower()
+
+    players_row = con.execute(
+        "SELECT source, entity, retention_class, row_count FROM snapshot_log"
+        " WHERE source = 'fantasypros' AND entity = 'players'"
+    ).fetchone()
+    assert players_row is not None, "players snapshot LOST to an unrelated rankings outage"
+    assert players_row[:3] == ("fantasypros", "players", "reference")
+    assert players_row[3] > 0
+
+    adp_row = con.execute(
+        "SELECT count(*) FROM snapshot_log WHERE source = 'fantasypros' AND entity = 'adp'"
+    ).fetchone()[0]
+    assert adp_row == 0, "no adp snapshot should have been written on a rankings failure"
+
+
+@respx.mock
 def test_one_source_failing_does_not_stop_the_others(cfg, con, client, limiter, fixtures_dir, monkeypatch):
     """Sleeper fails (500); nflverse must still complete."""
     respx.get("https://api.sleeper.app/v1/players/nfl").mock(return_value=httpx.Response(500))

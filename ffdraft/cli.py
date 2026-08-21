@@ -72,24 +72,6 @@ def _ctx():
     return cfg, con
 
 
-def coverage_report(con) -> dict:
-    row = con.execute(
-        "SELECT count(*), sum(CASE WHEN outcome = 'resolved' THEN 1 ELSE 0 END)"
-        " FROM resolution_log"
-    ).fetchone()
-    total = row[0] or 0
-    resolved = row[1] or 0
-    blocking = con.execute(
-        "SELECT count(*) FROM resolution_log WHERE outcome IN ('unresolved', 'ambiguous')"
-    ).fetchone()[0]
-    return {
-        "total": total,
-        "resolved": resolved,
-        "pct": (resolved / total * 100) if total else 0.0,
-        "blocking": blocking,
-    }
-
-
 #: The modules Tasks 12/13 will provide. Absence of exactly these means
 #: "not built yet"; any other missing module is a real bug.
 _YAHOO_MODULE_NAMES = frozenset(
@@ -231,6 +213,14 @@ def players_pull() -> None:
                 # not just in a return value nobody looks at.
                 line += f" ({r.skipped_null_id} skipped: null source_player_id)"
             typer.echo(line)
+            if r.adp_error:
+                # FantasyPros only: the players snapshot above succeeded, but
+                # the ADP/consensus-rankings half of the pull did not -- see
+                # PullResult.adp_error's docstring for why this is reported
+                # rather than folded into a source failure. Surfaced the same
+                # way skipped_null_id is: in the human-read summary, not just
+                # a field nobody looks at.
+                typer.echo(f"    ADP snapshot FAILED: {r.adp_error}")
 
     if failed:
         typer.echo(f"\n{len(failed)} of {len(results)} source(s) failed.")
@@ -377,11 +367,12 @@ def doctor() -> None:
     # Real coverage against the project's headline exit criterion (>=98%
     # identity resolution of the DRAFT-RELEVANT set) -- see pipeline.coverage
     # for the full bridge between fantasypros_id space and player_uid space.
-    # Deliberately NOT coverage_report(con) above: that function measures
-    # every row in resolution_log, which includes the full source universes
-    # (thousands of practice-squad players a draft board never touches) --
-    # exactly the wrong denominator the brief calls out. coverage_report is
-    # kept only for its own direct callers/tests; doctor no longer uses it.
+    # An earlier version of this measured every row in resolution_log
+    # instead, which includes the full source universes (thousands of
+    # practice-squad players a draft board never touches) -- exactly the
+    # wrong denominator the brief calls out. That helper (coverage_report)
+    # had no remaining callers once doctor stopped using it, so it was
+    # removed rather than left as a misleading trap for a future caller.
     cov = pipeline.coverage(cfg, con)
     if not cov.measurable:
         # No ADP snapshot on disk yet -- report so, and do NOT fail the run.

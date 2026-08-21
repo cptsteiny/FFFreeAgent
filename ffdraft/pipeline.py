@@ -71,6 +71,18 @@ class PullResult:
     #: silently losing rows is exactly the kind of thing a summary exists to
     #: catch.
     skipped_null_id: int = 0
+    #: FantasyPros only: set when the players fetch/snapshot succeeded but the
+    #: consensus-rankings/ADP fetch or its snapshot failed. Added as a
+    #: defaulted field (same pattern as skipped_null_id) so positional
+    #: construction elsewhere keeps working. Deliberately NOT folded into
+    #: `error`: `error` means "this source produced nothing usable" and
+    #: triggers pull_all's total-failure accounting in the CLI (the
+    #: `len(failed)` / non-zero exit path) -- an ADP outage must not trip
+    #: that, because the players snapshot (the thing resolve_all and coverage
+    #: actually need for identity resolution) is still intact. Reported
+    #: separately so it is visible, never silent, without being conflated
+    #: with a real total failure.
+    adp_error: str | None = None
 
 
 #: Prefix for the placeholder we write into player_attributes.player_uid at pull
@@ -191,19 +203,45 @@ def _pull_one(
         payload, _raw_bytes = fantasypros.fetch_players(client, api_key, limiter=limiter, con=con)
         df = fantasypros.players_to_records(payload)
 
+        # Players snapshot + player_attributes load happen FIRST and outside
+        # any try/except, exactly like every other source -- the whole point
+        # is that this half of the pull is unconditional. Only once it is
+        # durable do we attempt the ADP half.
+        meta = snapshot.write_snapshot(cfg, con, source, entity, df, retention_class="reference")
+        skipped = _load_player_attributes(con, source, meta.pulled_at, df)
+
         # Also snapshot the ADP frame, under its own entity. Coverage (Unit 3,
         # pipeline.coverage) needs fantasypros.draft_relevant_ids(adp, n), and
         # that needs an ADP snapshot to read back -- no network at coverage
         # time. This was previously dead: pull_all snapshotted only
         # players_to_records, so fetch_consensus_rankings/rankings_to_adp
-        # were never actually called from the pull path. A failure fetching
-        # rankings must not lose the players snapshot already written above --
-        # see the try/except below and its docstring note.
-        rankings_payload, _raw = fantasypros.fetch_consensus_rankings(
-            client, api_key, season, limiter=limiter, con=con
+        # were never actually called from the pull path.
+        #
+        # This fetch/snapshot is wrapped in its own try/except, separate from
+        # pull_all's per-source catch: FantasyPros is the ONLY source of
+        # draft-relevance (ADP) data, and the players frame written above is
+        # what resolve_all and the whole coverage measurement consume. A
+        # rankings-endpoint outage is unrelated to the players endpoint's
+        # health, so it must not propagate up and cost us a snapshot that
+        # already succeeded -- that would be losing good data to an unrelated
+        # failure, the worst single-source outage available. The failure is
+        # captured on PullResult.adp_error instead: reported, never silent,
+        # but not treated as a total failure of the source (see adp_error's
+        # docstring on PullResult for why it is not folded into `error`).
+        adp_error: str | None = None
+        try:
+            rankings_payload, _raw = fantasypros.fetch_consensus_rankings(
+                client, api_key, season, limiter=limiter, con=con
+            )
+            adp_df = fantasypros.rankings_to_adp(rankings_payload, payload)
+            snapshot.write_snapshot(cfg, con, source, _ADP_ENTITY, adp_df, retention_class="reference")
+        except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring above
+            adp_error = str(exc)
+
+        return PullResult(
+            source, entity, meta.row_count, meta.snapshot_id,
+            skipped_null_id=skipped, adp_error=adp_error,
         )
-        adp_df = fantasypros.rankings_to_adp(rankings_payload, payload)
-        snapshot.write_snapshot(cfg, con, source, _ADP_ENTITY, adp_df, retention_class="reference")
     else:
         raise ValueError(f"unknown source: {source!r}")
 
@@ -357,6 +395,19 @@ def _newest_snapshot_paths(
     see ffdraft/identity/resolve.py:171. Callers (resolve_all) must always
     pass _ENTITY, the map of the correct UNIVERSE entity per source, so this
     can never be asked to pick between two different frame shapes.
+
+    The fix below still partitions by `s.source` alone (see the SQL) -- that
+    is safe, NOT because the partition itself is entity-aware, but because
+    the JOIN against `wanted(source, entity)` runs first and filters
+    snapshot_log down to only the rows matching the caller's requested
+    (source, entity) pair for each source, before the window function ever
+    sees them. Since entity_by_source is a plain dict (exactly one entity per
+    source by construction), that join can never let two different entities'
+    rows reach the same source's partition -- so a source-only PARTITION BY
+    is equivalent to a (source, entity) one here, without needing entity in
+    the PARTITION BY clause itself. If a caller ever needed more than one
+    entity per source, this would need to partition by (source, entity)
+    directly instead of relying on the join to pre-narrow it.
 
     Deliberately keyed off snapshot_log.pulled_at, never the snapshot directory
     name -- directory names carry a uuid suffix (`{stamp}-{snapshot_id[:8]}`)

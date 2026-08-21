@@ -164,6 +164,14 @@ def test_cross_source_expansion_pulls_in_other_sources_relevant_set(cfg, con):
 
     assert ("fantasypros", "1") in report.relevant_tuples
     assert ("espn", "e1") in report.relevant_tuples
+    # The denominator counts draft-relevant PLAYER identities, not expanded
+    # (source, source_player_id) tuples -- one player_uid that resolved from
+    # two sources must still count once, not twice (coverage's docstring,
+    # step 5). This fixture is exactly the one player expanding to two
+    # tuples above; a mutant that counted tuples instead of distinct player
+    # identities would report total=2/resolved=2 here instead of 1/1.
+    assert report.total == 1
+    assert report.resolved == 1
 
 
 def test_coverage_below_threshold_is_reported_honestly(cfg, con):

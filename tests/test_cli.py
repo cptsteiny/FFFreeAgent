@@ -10,7 +10,7 @@ import respx
 from typer.testing import CliRunner
 
 from ffdraft import cli
-from ffdraft.cli import app, coverage_report
+from ffdraft.cli import app
 from ffdraft.data import db
 
 runner = CliRunner()
@@ -66,8 +66,16 @@ def test_doctor_reports_yahoo_not_configured_rather_than_crashing():
 
 
 def test_doctor_exits_zero_when_clean(cfg):
-    # Satisfy every blocking condition: credentials, league.toml, and full
-    # resolution coverage (Yahoo token is deliberately NOT required -- see report).
+    # Satisfy every blocking condition: credentials and league.toml (Yahoo
+    # token is deliberately NOT required -- see report). No ADP snapshot is
+    # written here, so coverage is NOT-MEASURABLE rather than measured-and-
+    # passing -- that not-measurable branch does not fail the run either (see
+    # doctor's exit-code policy), which is what actually lets this exit 0.
+    # A resolution_log row is seeded anyway so this also proves doctor
+    # tolerates non-empty history while still going through the not-measurable
+    # path (no ADP snapshot means pipeline.coverage never reads it). Measured,
+    # passing (>=98%) coverage is covered separately -- see the coverage-log
+    # tests below that write a real ADP snapshot via _write_adp_snapshot_rows.
     import os
 
     os.environ["YAHOO_CLIENT_ID"] = "id"
@@ -396,32 +404,6 @@ def test_identity_review_surfaces_a_blocking_item_for_unresolved_draft_relevant_
     assert "=== informational" not in result.stdout
     # A paste-ready manual_overrides.csv line: source,source_player_id,<player_uid>,name
     assert "fantasypros,1,<player_uid>,Some Guy" in result.stdout
-
-
-def test_coverage_report_computes_percentage(cfg):
-    con = db.connect(cfg)
-    db.apply_schema(con)
-    con.executemany(
-        "INSERT INTO resolution_log (run_id, source, source_player_id, source_name,"
-        " chosen_uid, method, confidence, runner_up_uid, runner_up_score, outcome, decided_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())",
-        [
-            ["r1", "yahoo", "1", "A", "p00001", "exact", 0.9, None, None, "resolved"],
-            ["r1", "yahoo", "2", "B", "p00002", "exact", 0.9, None, None, "resolved"],
-            ["r1", "yahoo", "3", "C", None, "fuzzy", 0.0, None, None, "unresolved"],
-        ],
-    )
-    rep = coverage_report(con)
-    assert rep["total"] == 3
-    assert rep["resolved"] == 2
-    assert rep["pct"] == pytest.approx(66.67, abs=0.01)
-
-
-def test_coverage_report_zero_players_no_division_error(cfg):
-    con = db.connect(cfg)
-    db.apply_schema(con)
-    rep = coverage_report(con)
-    assert rep == {"total": 0, "resolved": 0, "pct": 0.0, "blocking": 0}
 
 
 def test_no_command_prints_a_secret_value(cfg, monkeypatch):
