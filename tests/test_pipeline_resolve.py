@@ -9,6 +9,7 @@ import pytest
 
 from ffdraft import pipeline
 from ffdraft.data import db, snapshot
+from ffdraft.identity import resolve as rz
 from ffdraft.identity.registry import Registry
 
 
@@ -97,6 +98,53 @@ def test_only_resolved_decisions_reach_player_xref(cfg, con):
     assert xref_count == 0
 
 
+def test_ambiguous_decision_with_a_chosen_uid_is_still_excluded(cfg, con):
+    """Both `_apply_resolved_uids` and `_upsert_player_xref` guard on
+    `outcome == 'resolved'`, not merely `chosen_uid is not None`. Today every
+    `ambiguous` path in resolve.py happens to leave chosen_uid None, so a
+    test built only against real resolve_source() output can never exercise
+    the outcome half of that guard -- it would pass even if the outcome
+    check were deleted, as long as chosen_uid stayed None by coincidence.
+    Construct an ambiguous Decision with a NON-None chosen_uid directly (the
+    shape a future resolve.py change could produce, e.g. "best guess, but
+    flagged ambiguous for review") and assert it reaches neither
+    player_xref nor player_attributes. This is the regression test for the
+    outcome filter itself, independent of resolve.py's current behavior."""
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF",
+    )
+    reg.save(cfg)
+
+    df = _sleeper_df([_row("1", "Josh Allen", position="QB", team="BUF")])
+    meta = snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
+    con.execute(
+        "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
+        " status, bye_week) VALUES (?, 'sleeper', ?, 'QB', 'BUF', NULL, NULL)",
+        [pipeline._placeholder_uid("sleeper", "1"), meta.pulled_at],
+    )
+
+    # Ambiguous, but carrying a chosen_uid -- the case the outcome check
+    # alone (not the chosen_uid-is-None check) must catch.
+    decision = rz.Decision(
+        source="sleeper", source_player_id="1", source_name="Josh Allen",
+        chosen_uid=uid, method="fuzzy", confidence=0.9,
+        runner_up_uid="p99999", runner_up_score=0.88, outcome="ambiguous",
+    )
+
+    collisions = pipeline._apply_resolved_uids(con, "sleeper", [decision])
+    pipeline._upsert_player_xref(con, [decision], datetime(2026, 8, 20, tzinfo=timezone.utc))
+
+    assert collisions == 0
+    xref_count = con.execute("SELECT count(*) FROM player_xref").fetchone()[0]
+    assert xref_count == 0
+    row = con.execute(
+        "SELECT player_uid FROM player_attributes WHERE source = 'sleeper'"
+    ).fetchone()
+    assert row[0] == pipeline._placeholder_uid("sleeper", "1")  # untouched
+
+
 def test_rerun_preserves_first_seen_at_and_advances_last_seen_at(cfg, con):
     reg = Registry.load(cfg)
     uid = reg.get_or_assign(
@@ -172,6 +220,48 @@ def test_player_attributes_placeholder_uid_replaced_for_resolved_records(cfg, co
     assert row[0] is not None
     assert not row[0].startswith(pipeline.UNRESOLVED_UID_PREFIX)
     assert row[0].startswith("p") and row[0][1:].isdigit()
+
+
+def test_attribute_update_not_blocked_by_older_as_of_same_uid(cfg, con):
+    """A prior pull's row already resolved to the real uid at an OLDER as_of
+    must NOT block today's placeholder from being resolved to that same uid.
+    The primary key is (player_uid, source, as_of) -- the collision guard must
+    be correlated on as_of, not just (player_uid, source), or every second-
+    and-later pull-then-resolve cycle strands a fresh placeholder permanently
+    even though the new row's as_of makes the UPDATE perfectly legal."""
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF",
+    )
+    reg.save(cfg)
+
+    df = _sleeper_df([_row("1", "Josh Allen", position="QB", team="BUF")])
+    meta = snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
+
+    # An older pull already resolved and sitting at the real uid.
+    older_as_of = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    con.execute(
+        "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
+        " status, bye_week) VALUES (?, 'sleeper', ?, 'QB', 'BUF', NULL, NULL)",
+        [uid, older_as_of],
+    )
+    # Today's placeholder row, at the snapshot's own (newer) as_of.
+    con.execute(
+        "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
+        " status, bye_week) VALUES (?, 'sleeper', ?, 'QB', 'BUF', NULL, NULL)",
+        [pipeline._placeholder_uid("sleeper", "1"), meta.pulled_at],
+    )
+
+    summary = pipeline.resolve_all(cfg, con, run_id="run-1")
+
+    assert summary.attribute_update_collisions == 0
+    rows = con.execute(
+        "SELECT player_uid, as_of FROM player_attributes WHERE source = 'sleeper' ORDER BY as_of"
+    ).fetchall()
+    assert rows[0][0] == uid  # older row untouched
+    assert rows[1][0] == uid  # placeholder replaced, not stranded
+    assert rows[1][1] != rows[0][1]
 
 
 def test_attribute_uid_update_collision_is_reported_not_crashed(cfg, con):

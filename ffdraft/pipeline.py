@@ -353,32 +353,47 @@ def _apply_resolved_uids(
     a bare `LIKE 'unresolved:%'` scan, so a decision for one source_player_id can
     never touch another's row.
 
-    The primary key is (player_uid, source, as_of). Two DIFFERENT source records
-    resolving to the SAME player_uid within the same pull is possible (e.g. a
-    genuine duplicate upstream row) and would make the UPDATE collide with a row
-    that already carries that real uid for this (source, as_of). We fail closed
-    on that one row -- skip it and count it -- rather than let DuckDB raise and
-    abort every other update in the batch, since one bad collision must not
-    block hundreds of good ones.
+    The primary key is (player_uid, source, as_of), so a collision is only real
+    when a row already carries the target uid at the SAME (source, as_of) as the
+    placeholder row being updated -- not merely the same (player_uid, source) at
+    some OTHER as_of (e.g. a prior day's already-resolved pull). The guard is
+    therefore correlated on that placeholder row's own as_of, fetched per row
+    rather than assumed to be uniform across `decisions`, since a batch can in
+    principle span snapshots. The genuine case this must still catch: two
+    DIFFERENT source records resolving to the SAME player_uid within the SAME
+    pull (e.g. a genuine duplicate upstream row) -- that would make the UPDATE
+    collide with a row that already carries that real uid for this exact
+    (source, as_of). We fail closed on that one row -- skip it and count it --
+    rather than let DuckDB raise and abort every other update in the batch,
+    since one bad collision must not block hundreds of good ones.
     """
     collisions = 0
     for d in decisions:
         if d.outcome != "resolved" or d.chosen_uid is None:
             continue
         placeholder = _placeholder_uid(source, d.source_player_id)
+        placeholder_row = con.execute(
+            "SELECT as_of FROM player_attributes WHERE player_uid = ? AND source = ?",
+            [placeholder, source],
+        ).fetchone()
+        if placeholder_row is None:
+            # No placeholder row for this source_player_id in this pull --
+            # nothing to update. Not a collision; just nothing to do.
+            continue
+        as_of = placeholder_row[0]
         existing = con.execute(
-            "SELECT 1 FROM player_attributes WHERE player_uid = ? AND source = ?",
-            [d.chosen_uid, source],
+            "SELECT 1 FROM player_attributes WHERE player_uid = ? AND source = ? AND as_of = ?",
+            [d.chosen_uid, source, as_of],
         ).fetchone()
         if existing is not None:
-            # The target (player_uid, source, as_of) row(s) already exist --
-            # updating the placeholder row to this uid would collide. Report
-            # rather than silently drop.
+            # The target (player_uid, source, as_of) row already exists --
+            # updating the placeholder row to this uid would collide on the
+            # primary key. Report rather than silently drop.
             collisions += 1
             continue
         con.execute(
-            "UPDATE player_attributes SET player_uid = ? WHERE player_uid = ? AND source = ?",
-            [d.chosen_uid, placeholder, source],
+            "UPDATE player_attributes SET player_uid = ? WHERE player_uid = ? AND source = ? AND as_of = ?",
+            [d.chosen_uid, placeholder, source, as_of],
         )
     return collisions
 
@@ -499,6 +514,17 @@ def resolve_all(
             counts[d.outcome] = counts.get(d.outcome, 0) + 1
         by_source[source] = counts
 
+        # Deliberately applied per-source, inside this loop, rather than once
+        # after it alongside write_resolution_log/_upsert_player_xref below:
+        # _apply_resolved_uids needs `source` to target that source's own
+        # placeholder rows (`_placeholder_uid(source, spid)`), and doing it
+        # here -- right after this source's decisions are known -- avoids
+        # either re-deriving `source` from each Decision or accumulating a
+        # second (source, decisions) list purely to defer the call. The two
+        # steps after the loop are batched across ALL sources instead because
+        # both write_resolution_log and _upsert_player_xref want the full
+        # cross-source decision list at once (one run_id per log write; one
+        # xref upsert pass), not a per-source split.
         total_collisions += _apply_resolved_uids(con, source, decisions)
 
     rz.write_resolution_log(con, run_id, all_decisions)
