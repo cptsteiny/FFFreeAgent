@@ -266,10 +266,28 @@ def identity_resolve() -> None:
 def identity_review() -> None:
     """The review list: blocking, ambiguous, low-confidence, informational."""
     cfg, con = _ctx()
-    rows = con.execute(
-        "SELECT source, source_player_id, source_name, chosen_uid, method, confidence,"
-        " runner_up_uid, runner_up_score, outcome FROM resolution_log"
-    ).fetchall()
+    # resolution_log accumulates one full row set per historical `identity
+    # resolve` run BY DESIGN (run_id + decided_at distinguish them) -- it is
+    # an audit trail, not a current-state table. Selecting the whole table
+    # with no run_id filter re-materializes every decision once per run ever
+    # logged: after a second resolve, every override line doubled and the
+    # blocking count silently diverged from `doctor`'s (which measures
+    # coverage from player_xref/draft_relevant_ids, never resolution_log, so
+    # it never had this bug). The newest run_id BY decided_at is the only
+    # sensible "current" answer -- older runs are history, not the live
+    # picture review exists to hand a human right now.
+    newest_run_id = con.execute(
+        "SELECT run_id FROM resolution_log ORDER BY decided_at DESC LIMIT 1"
+    ).fetchone()
+    rows = (
+        con.execute(
+            "SELECT source, source_player_id, source_name, chosen_uid, method, confidence,"
+            " runner_up_uid, runner_up_score, outcome FROM resolution_log WHERE run_id = ?",
+            [newest_run_id[0]],
+        ).fetchall()
+        if newest_run_id is not None
+        else []
+    )
     decisions = [
         rz.Decision(source=r[0], source_player_id=r[1], source_name=r[2], chosen_uid=r[3],
                     method=r[4], confidence=r[5], runner_up_uid=r[6], runner_up_score=r[7],

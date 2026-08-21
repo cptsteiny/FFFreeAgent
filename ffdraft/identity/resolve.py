@@ -95,6 +95,14 @@ def build_seed_index(
 
     Seed frames carry mfl_id plus yahoo/sleeper/espn/fantasypros ids. Universe frames do not,
     so this index is how a universe record finds its identity without any matching at all.
+
+    Every row is keyed off `row.get("mfl_id")` via `by_mfl` below -- a row with no mfl_id
+    contributes nothing, silently. This currently makes "seed_fantasypros" a no-op seed in
+    practice: fantasypros.players_to_records always emits `mfl_id: None` (fantasypros' API
+    has no such field), so none of its rows ever match `by_mfl`. See pipeline.py's
+    resolve_all, where seed_frames["seed_fantasypros"] is built, for the full note -- this
+    is dead-but-intentional, not a bug: it goes live the day fantasypros supplies a real
+    mfl_id, with no further changes needed on either side.
     """
     by_mfl = {e.mfl_id: e.player_uid for e in reg.entries if e.mfl_id}
     # (source, native_id) -> list of (confidence, method, uid), one per seed that mapped it.

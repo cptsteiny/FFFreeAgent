@@ -44,6 +44,94 @@ def _row(spid: str, name: str, position: str = "QB", team: str = "BUF") -> dict:
     }
 
 
+def _seed_df(rows: list[dict]) -> pl.DataFrame:
+    """Build a frame shaped like a real seed crosswalk (nflverse.SEED_COLUMNS)."""
+    from ffdraft.data.sources.nflverse import SEED_COLUMNS
+
+    schema = {c: pl.Utf8 for c in SEED_COLUMNS}
+    return pl.DataFrame(rows, schema=schema).select(SEED_COLUMNS)
+
+
+def _seed_row(
+    spid: str, name: str, position: str, birthdate: str | None, mfl_id: str | None,
+) -> dict:
+    return {
+        "source_player_id": spid,
+        "display_name": name,
+        "merge_name": name.lower().replace(" ", ""),
+        "position": position,
+        "team_abbr": "BUF",
+        "birthdate": birthdate,
+        "gsis_id": None,
+        "mfl_id": mfl_id,
+        "yahoo_id": None,
+        "sleeper_id": None,
+        "espn_id": None,
+        "fantasypros_id": None,
+    }
+
+
+def test_seed_source_ordering_prevents_two_distinct_players_merging_into_one_uid(cfg):
+    """Guards the invariant documented at pipeline._SEED_SOURCES: a seed source
+    carrying birthdates (nflverse) MUST be registered before one that does not
+    (ffb_ids).
+
+    Registry.get_or_assign's natural key degrades to (merge_name, position, '')
+    when birthdate is None (see registry._natural_keys) -- two genuinely
+    DISTINCT players who share a merge_name and position (a same-name rookie/
+    veteran collision, or simply two players a birthdate-free source cannot
+    tell apart) collapse onto the SAME natural key once birthdate drops out of
+    it. The registry is APPEND-ONLY, so that merge can never be undone by
+    later, better data.
+
+    This is only safe today because nflverse (which carries mfl_id AND
+    birthdate) is registered FIRST, establishing two distinct ('mfl', ...)
+    keys -- keys that outrank the degraded ('nmp', ...) key in
+    `_natural_keys`' authority order -- before ffb_ids' null-birthdate rows
+    ever reach get_or_assign. If a caller registered ffb_ids first (or a
+    single seed source only ever supplied null-birthdate rows), these two
+    same-name-and-position, different-mfl_id players would merge into one
+    uid, silently and unrecoverably.
+
+    This test drives `_register_seed_players` through `pipeline._SEED_SOURCES`
+    itself (in its declared iteration order), not a hand-picked order, so
+    reordering the dict literal (or otherwise weakening the guarantee) flips
+    this test red -- see the mutation proof in the finding-2 report.
+    """
+    from ffdraft.identity.registry import Registry
+
+    # Two DISTINCT players: same merge_name + position (the exact case a
+    # null-birthdate source cannot disambiguate), but different mfl_ids and
+    # different real birthdates -- i.e. genuinely different people.
+    nflverse_rows = _seed_df([
+        _seed_row("1001", "Mike Williams", "WR", "1998-01-01", "60001"),
+        _seed_row("1002", "Mike Williams", "WR", "1995-06-15", "60002"),
+    ])
+    # ffb_ids carries no birthdate at all (its adapter always emits null --
+    # see ffb_ids.py's own module docstring) but DOES carry mfl_id, so its
+    # rows correctly backfill onto the nflverse-established identities
+    # PROVIDED nflverse went first.
+    ffb_ids_rows = _seed_df([
+        _seed_row("60001", "Mike Williams", "WR", None, "60001"),
+        _seed_row("60002", "Mike Williams", "WR", None, "60002"),
+    ])
+
+    seed_frames_by_source = {"nflverse": nflverse_rows, "ffb_ids": ffb_ids_rows}
+
+    reg = Registry.load(cfg)
+    now = datetime(2026, 8, 20, tzinfo=timezone.utc)
+    for source in pipeline._SEED_SOURCES:  # declared order IS the invariant under test
+        pipeline._register_seed_players(reg, seed_frames_by_source[source], now)
+    reg.save(cfg)
+
+    uids = {e.mfl_id: e.player_uid for e in reg.entries if e.mfl_id in ("60001", "60002")}
+    assert len(uids) == 2, (
+        "two distinct players (different mfl_id, different birthdate) merged "
+        f"into one registry uid: {uids!r}"
+    )
+    assert uids["60001"] != uids["60002"]
+
+
 def test_resolve_all_reads_the_newer_of_two_sleeper_snapshots(cfg, con):
     """Write two sleeper snapshots at different pulled_at instants -- resolve_all
     must read the newer one (proof: only the newer snapshot's player shows up

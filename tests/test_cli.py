@@ -1,5 +1,6 @@
 import json
 import types
+from datetime import datetime, timezone
 from pathlib import Path
 
 import duckdb
@@ -9,13 +10,21 @@ import pytest
 import respx
 from typer.testing import CliRunner
 
-from ffdraft import cli
+from ffdraft import cli, pipeline
 from ffdraft.cli import app
 from ffdraft.data import db
 
 runner = CliRunner()
 
 FIXTURES_DIR = Path(__file__).parent / "fixtures"
+
+#: cli.py:194 derives the espn/fantasypros season as
+#: `datetime.now(timezone.utc).year` at call time -- every respx mock for
+#: those two sources must key off this SAME expression, not a hardcoded
+#: literal year. A literal only stays correct until the next calendar
+#: rollover (see test_players_pull_summary_survives_a_year_boundary, which
+#: pins this by advancing the clock past it).
+_SEASON = datetime.now(timezone.utc).year
 
 
 @pytest.fixture(autouse=True)
@@ -264,10 +273,10 @@ def test_players_pull_does_not_crash_without_credentials(monkeypatch):
     monkeypatch.setattr("ffdraft.data.sources.ffb_ids.fetch", _boom)
     respx.get("https://api.sleeper.app/v1/players/nfl").mock(side_effect=httpx.ConnectError("no network"))
     respx.get(
-        "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026"
+        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{_SEASON}"
     ).mock(side_effect=httpx.ConnectError("no network"))
     respx.get(
-        "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/players"
+        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{_SEASON}/players"
     ).mock(side_effect=httpx.ConnectError("no network"))
 
     result = runner.invoke(app, ["players", "pull"])
@@ -298,9 +307,11 @@ def _mock_all_sources(monkeypatch):
     espn_players = json.loads((FIXTURES_DIR / "espn_players.json").read_text())
     espn_teams = json.loads((FIXTURES_DIR / "espn_pro_teams.json").read_text())
     respx.get(
-        "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/players"
+        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{_SEASON}/players"
     ).mock(return_value=httpx.Response(200, json=espn_players))
-    respx.get("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026").mock(
+    respx.get(
+        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{_SEASON}"
+    ).mock(
         return_value=httpx.Response(200, json={"settings": {"proTeams": [
             {"id": int(k), "abbrev": v} for k, v in espn_teams.items()
         ]}})
@@ -311,9 +322,9 @@ def _mock_all_sources(monkeypatch):
         return_value=httpx.Response(200, json=fp_players)
     )
     fp_rankings = json.loads((FIXTURES_DIR / "fp_consensus_rankings.json").read_text())
-    respx.get("https://api.fantasypros.com/public/v2/json/nfl/2026/consensus-rankings").mock(
-        return_value=httpx.Response(200, json=fp_rankings)
-    )
+    respx.get(
+        f"https://api.fantasypros.com/public/v2/json/nfl/{_SEASON}/consensus-rankings"
+    ).mock(return_value=httpx.Response(200, json=fp_rankings))
 
 
 @respx.mock
@@ -404,6 +415,56 @@ def test_identity_review_surfaces_a_blocking_item_for_unresolved_draft_relevant_
     assert "=== informational" not in result.stdout
     # A paste-ready manual_overrides.csv line: source,source_player_id,<player_uid>,name
     assert "fantasypros,1,<player_uid>,Some Guy" in result.stdout
+
+
+def test_identity_review_does_not_double_count_after_a_second_resolve_run(cfg):
+    """`resolution_log` accumulates one row set per historical run BY DESIGN
+    (run_id + decided_at distinguish them) -- `identity resolve` is no longer
+    a stub, so running it twice against the same snapshot genuinely appends a
+    second full row set. `identity review`'s query selected ALL of
+    resolution_log with no run_id filter, so every decision -- including the
+    unresolved, draft-relevant one this test seeds -- was re-materialized once
+    per historical run: two resolve runs meant the blocking count and every
+    override line doubled, while `doctor` (which measures coverage via
+    player_xref/draft_relevant_ids, not resolution_log) kept reporting the
+    true, un-doubled count. That contradiction between `review` and `doctor`
+    is the bug: review must scope to the newest run_id only.
+    """
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    _write_adp_snapshot_rows(cfg, con, [_adp_row("1", 1.0)])
+
+    # Run 1: one unresolved, draft-relevant decision, decided_at in the past.
+    con.execute(
+        "INSERT INTO resolution_log (run_id, source, source_player_id, source_name,"
+        " chosen_uid, method, confidence, runner_up_uid, runner_up_score, outcome,"
+        " decided_at) VALUES ('run-1', 'fantasypros', '1', 'Some Guy', NULL, 'fuzzy',"
+        " 0.0, NULL, NULL, 'unresolved', TIMESTAMP '2026-08-19 12:00:00')"
+    )
+    # Run 2: the SAME decision re-logged under a new run_id, decided_at later --
+    # exactly what a second `identity resolve` against the same snapshot does.
+    con.execute(
+        "INSERT INTO resolution_log (run_id, source, source_player_id, source_name,"
+        " chosen_uid, method, confidence, runner_up_uid, runner_up_score, outcome,"
+        " decided_at) VALUES ('run-2', 'fantasypros', '1', 'Some Guy', NULL, 'fuzzy',"
+        " 0.0, NULL, NULL, 'unresolved', TIMESTAMP '2026-08-20 12:00:00')"
+    )
+    con.close()
+
+    review_result = runner.invoke(app, ["identity", "review"])
+    assert review_result.exit_code == 0, review_result.stdout
+
+    # doctor's coverage.blocking is computed from player_xref/draft_relevant_ids,
+    # never resolution_log -- it is the ground truth this test pins review against.
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    cov = pipeline.coverage(cfg, con)
+    con.close()
+    assert cov.blocking == 1
+
+    assert "=== blocking (1) ===" in review_result.stdout
+    # Exactly one override line for this player, not two.
+    assert review_result.stdout.count("fantasypros,1,<player_uid>,Some Guy") == 1
 
 
 def test_no_command_prints_a_secret_value(cfg, monkeypatch):
@@ -539,3 +600,70 @@ def test_a_schema_bug_is_not_reported_as_a_corrupt_file(monkeypatch, tmp_path):
     result = runner.invoke(app, ["doctor"])
     assert "rebuildable cache" not in result.stdout
     assert isinstance(result.exception, duckdb.ParserException)
+
+
+@respx.mock
+def test_players_pull_summary_survives_a_year_boundary(monkeypatch):
+    """cli.py derives `season = datetime.now(timezone.utc).year` at call time
+    (cli.py:194). Originally, `_mock_all_sources`'s respx mocks hardcoded
+    /seasons/2026/... literals instead of deriving the season the same way,
+    so they only passed because it happened to currently be 2026 -- reproduced
+    by freezing cli.py's clock one year ahead of the hardcoded literal and
+    watching the espn/fantasypros mocks 404 (see the finding-3 report for that
+    failing run). `_mock_all_sources` now derives its URLs from module-level
+    `_SEASON` too, which by itself would just move the coincidence rather than
+    fix it -- `_SEASON` is evaluated once at import time, same as the old
+    literal. This test proves the REAL fix by freezing cli.py's clock to a
+    year `_SEASON` was NOT computed from, and re-deriving the espn mocks here
+    from that same frozen instant -- so the two are only exercised as equal
+    when they are genuinely computed the same way, not merely both hardcoded
+    to whatever year the test happened to be written in."""
+    import datetime as datetime_module
+
+    real_datetime = datetime_module.datetime
+    frozen_year = _SEASON + 1
+
+    class _FrozenLater(real_datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return real_datetime(frozen_year, 1, 1, tzinfo=tz)
+
+    monkeypatch.setattr(cli, "datetime", _FrozenLater)
+
+    raw_nflverse = pl.read_parquet(FIXTURES_DIR / "ff_playerids.parquet")
+    monkeypatch.setattr("ffdraft.data.sources.nflverse.fetch_playerids", lambda: raw_nflverse)
+    raw_ffb = pl.read_csv(FIXTURES_DIR / "ffb_player_ids.csv", infer_schema_length=0)
+    monkeypatch.setattr("ffdraft.data.sources.ffb_ids.fetch", lambda: raw_ffb)
+
+    sleeper_payload = json.loads((FIXTURES_DIR / "sleeper_players.json").read_text())
+    respx.get("https://api.sleeper.app/v1/players/nfl").mock(
+        return_value=httpx.Response(200, json=sleeper_payload)
+    )
+    espn_players = json.loads((FIXTURES_DIR / "espn_players.json").read_text())
+    espn_teams = json.loads((FIXTURES_DIR / "espn_pro_teams.json").read_text())
+    respx.get(
+        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{frozen_year}/players"
+    ).mock(return_value=httpx.Response(200, json=espn_players))
+    respx.get(
+        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{frozen_year}"
+    ).mock(
+        return_value=httpx.Response(200, json={"settings": {"proTeams": [
+            {"id": int(k), "abbrev": v} for k, v in espn_teams.items()
+        ]}})
+    )
+    fp_players = json.loads((FIXTURES_DIR / "fp_players.json").read_text())
+    respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
+        return_value=httpx.Response(200, json=fp_players)
+    )
+    fp_rankings = json.loads((FIXTURES_DIR / "fp_consensus_rankings.json").read_text())
+    respx.get(
+        f"https://api.fantasypros.com/public/v2/json/nfl/{frozen_year}/consensus-rankings"
+    ).mock(return_value=httpx.Response(200, json=fp_rankings))
+
+    monkeypatch.setenv("FANTASYPROS_API_KEY", "KEY")
+
+    result = runner.invoke(app, ["players", "pull"])
+
+    assert result.exit_code == 0, result.stdout
+    for source in ("nflverse", "ffb_ids", "sleeper", "espn", "fantasypros"):
+        assert source in result.stdout

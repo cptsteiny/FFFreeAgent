@@ -299,6 +299,41 @@ def pull_all(
 #: emits the same crosswalk columns: it is resolved as an ordinary universe
 #: source below (its own player_id needs resolving, same as sleeper/espn), so
 #: treating it as a *seed* here would use it to resolve itself.
+#:
+#: ORDERING IS LOAD-BEARING. `resolve_all` iterates this dict and calls
+#: `_register_seed_players` for each entry in iteration order (Python dict
+#: literals preserve insertion order) -- do not reorder this literal, and do
+#: not assume the order is cosmetic just because nothing enforces it at the
+#: type level. `nflverse` MUST be registered before `ffb_ids`:
+#:
+#:   nflverse carries both `mfl_id` and a real `birthdate` for ~all rows.
+#:   ffb_ids carries `mfl_id` too, but ALWAYS emits a null `birthdate` (see
+#:   ffb_ids.py's module docstring -- it has no such column at all).
+#:
+#:   Registry.get_or_assign's natural key (`registry._natural_keys`) tries
+#:   `('gsis', ...)`, then `('mfl', ...)`, then falls back to
+#:   `('nmp', merge_name, position, birthdate.isoformat() or '')` -- and a
+#:   None birthdate degrades that last key to `(merge_name, position, '')`,
+#:   dropping birthdate from the key entirely. Two GENUINELY DISTINCT players
+#:   who share a merge_name and position (a same-name rookie/veteran, e.g.)
+#:   collapse onto that same degraded key.
+#:
+#:   Registering nflverse first establishes a distinct `('mfl', ...)` key
+#:   for each such player BEFORE any null-birthdate row can be looked up --
+#:   `('mfl', ...)` keys outrank the degraded `('nmp', ...)` key in
+#:   `_natural_keys`' authority order, so ffb_ids' later, birthdate-less rows
+#:   hit the existing mfl-keyed entry and correctly backfill onto it instead
+#:   of falling through to the collapsing name/position key. Reverse the
+#:   order (or ever have a null-birthdate-only source run alone) and two
+#:   distinct players merge into ONE registry uid.
+#:
+#:   The registry is APPEND-ONLY -- a uid, once assigned, is never split or
+#:   reassigned. That merge is therefore permanent: no later, better-quality
+#:   birthdate data can ever undo it. This exact class of bug has shipped
+#:   twice before in this component (two real players merged; two team
+#:   defenses merged into one uid) -- see
+#:   test_seed_source_ordering_prevents_two_distinct_players_merging_into_one_uid
+#:   in tests/test_pipeline_resolve.py, which fails if this order is swapped.
 _SEED_SOURCES = {
     "nflverse": "seed_dynastyprocess",
     "ffb_ids": "seed_ffb_ids",
@@ -622,10 +657,24 @@ def resolve_all(
         _register_seed_players(reg, records, now)
         seed_frames[seed_name] = records
 
-    # fantasypros also carries crosswalk ids (yahoo/sleeper/espn ids alongside
-    # its own), so it seeds the index too -- but it is resolved as an ordinary
-    # universe source below, never registered as a seed player itself, since
-    # doing so would let it resolve against its own freshly-added entries.
+    # fantasypros carries crosswalk ids too (yahoo/sleeper/espn ids alongside
+    # its own) and is added to seed_frames under "seed_fantasypros" for that
+    # reason -- but it is resolved as an ordinary universe source below,
+    # never registered as a seed player itself, since doing so would let it
+    # resolve against its own freshly-added entries.
+    #
+    # CURRENTLY A DEAD PATH: build_seed_index (ffdraft/identity/resolve.py)
+    # keys every seed row exclusively off `by_mfl.get(row["mfl_id"])` --
+    # fantasypros.players_to_records always emits `mfl_id: None` (fantasypros'
+    # public API carries no mfl_id field), so `by_mfl.get(None)` can never hit
+    # (registry entries with a null mfl_id are excluded from `by_mfl` itself).
+    # Every row added here today is silently skipped inside build_seed_index's
+    # loop and contributes nothing to the seed index. This is not a bug to
+    # fix -- see the fail-closed design note above -- just dead code kept
+    # alive on purpose: the moment fantasypros' API (or a future adapter
+    # change) supplies a real mfl_id per player, this same wiring starts
+    # seeding the index with fantasypros' yahoo/sleeper/espn crosswalk ids
+    # with zero further changes needed here.
     fp_path = newest.get("fantasypros")
     fp_records = _read_seed_frame(cfg, fp_path) if fp_path is not None else None
     if fp_records is not None:
