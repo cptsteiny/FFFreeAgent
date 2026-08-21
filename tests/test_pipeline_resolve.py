@@ -1,0 +1,297 @@
+"""Tests for `pipeline.resolve_all` -- wires `ffdraft identity resolve` end to end."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import polars as pl
+import pytest
+
+from ffdraft import pipeline
+from ffdraft.data import db, snapshot
+from ffdraft.identity.registry import Registry
+
+
+@pytest.fixture
+def con(cfg):
+    c = db.connect(cfg)
+    db.apply_schema(c)
+    return c
+
+
+def _sleeper_df(rows: list[dict]) -> pl.DataFrame:
+    from ffdraft.data.sources.nflverse import SEED_COLUMNS
+
+    schema = {c: pl.Utf8 for c in SEED_COLUMNS}
+    return pl.DataFrame(rows, schema=schema).select(SEED_COLUMNS)
+
+
+def _row(spid: str, name: str, position: str = "QB", team: str = "BUF") -> dict:
+    return {
+        "source_player_id": spid,
+        "display_name": name,
+        "merge_name": name.lower().replace(" ", ""),
+        "position": position,
+        "team_abbr": team,
+        "birthdate": None,
+        "gsis_id": None,
+        "mfl_id": None,
+        "yahoo_id": None,
+        "sleeper_id": spid,
+        "espn_id": None,
+        "fantasypros_id": None,
+    }
+
+
+def test_resolve_all_reads_the_newer_of_two_sleeper_snapshots(cfg, con):
+    """Write two sleeper snapshots at different pulled_at instants -- resolve_all
+    must read the newer one (proof: only the newer snapshot's player shows up
+    in resolution_log)."""
+    older = _sleeper_df([_row("1", "Old Player")])
+    newer = _sleeper_df([_row("2", "New Player")])
+
+    snapshot.write_snapshot(
+        cfg, con, "sleeper", "players", older, retention_class="reference",
+        now=datetime(2026, 8, 18, 12, 0, tzinfo=timezone.utc),
+    )
+    snapshot.write_snapshot(
+        cfg, con, "sleeper", "players", newer, retention_class="reference",
+        now=datetime(2026, 8, 19, 12, 0, tzinfo=timezone.utc),
+    )
+
+    pipeline.resolve_all(cfg, con, run_id="run-1")
+
+    spids = {
+        r[0] for r in con.execute(
+            "SELECT source_player_id FROM resolution_log WHERE source = 'sleeper'"
+        ).fetchall()
+    }
+    assert spids == {"2"}
+
+
+def test_decisions_land_in_resolution_log_with_a_shared_run_id(cfg, con):
+    df = _sleeper_df([_row("1", "Josh Allen"), _row("2", "Nobody Real")])
+    snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
+
+    summary = pipeline.resolve_all(cfg, con, run_id="shared-run")
+
+    assert summary.run_id == "shared-run"
+    run_ids = {
+        r[0] for r in con.execute("SELECT DISTINCT run_id FROM resolution_log").fetchall()
+    }
+    assert run_ids == {"shared-run"}
+    count = con.execute("SELECT count(*) FROM resolution_log").fetchone()[0]
+    assert count == 2
+
+
+def test_only_resolved_decisions_reach_player_xref(cfg, con):
+    """Josh Allen has no registry entry to match, so it resolves via nothing --
+    both rows in this fixture must be unresolved/ambiguous, never inserted into
+    player_xref (the review list's job, not a guess)."""
+    df = _sleeper_df([_row("1", "Totally Unknown Player Name")])
+    snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
+
+    pipeline.resolve_all(cfg, con, run_id="run-1")
+
+    xref_count = con.execute("SELECT count(*) FROM player_xref").fetchone()[0]
+    assert xref_count == 0
+
+
+def test_rerun_preserves_first_seen_at_and_advances_last_seen_at(cfg, con):
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF",
+    )
+    reg.save(cfg)
+
+    df = _sleeper_df([_row("1", "Josh Allen", position="QB", team="BUF")])
+    snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
+
+    # DuckDB's TIMESTAMP column silently converts a tz-aware Python datetime to
+    # the session's local TimeZone setting and stores it naive (confirmed
+    # against duckdb 1.5.5: a UTC noon in becomes a different naive wall-clock
+    # value depending on the machine's DuckDB session timezone). We only care
+    # here that the SAME instant round-trips identically and that it advances
+    # between runs -- not what the naive value literally reads as -- so the
+    # assertions compare the two stored values to each other rather than to a
+    # hand-computed naive literal.
+    t1 = datetime(2026, 8, 18, 12, 0, tzinfo=timezone.utc)
+    t2 = datetime(2026, 8, 19, 12, 0, tzinfo=timezone.utc)
+    pipeline.resolve_all(cfg, con, run_id="run-1", now=t1)
+    first_seen, last_seen = con.execute(
+        "SELECT first_seen_at, last_seen_at FROM player_xref WHERE source_player_id = '1'"
+    ).fetchone()
+    assert first_seen == last_seen  # first run: both timestamps are t1
+
+    pipeline.resolve_all(cfg, con, run_id="run-2", now=t2)
+    first_seen2, last_seen2 = con.execute(
+        "SELECT first_seen_at, last_seen_at FROM player_xref WHERE source_player_id = '1'"
+    ).fetchone()
+    assert first_seen2 == first_seen  # unchanged across the re-run
+    assert last_seen2 > last_seen  # advanced to t2
+    assert uid  # sanity: fixture actually created the entry resolved against
+
+
+def test_rerun_produces_byte_identical_registry_csv(cfg, con):
+    """Exit criterion 6: running resolve twice against the same snapshots must
+    not reassign or touch any uid -- the registry CSV bytes must match exactly."""
+    df = _sleeper_df([_row("1", "Josh Allen"), _row("NYG", "New York Giants D/ST", position="DST", team="NYG")])
+    snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
+
+    pipeline.resolve_all(cfg, con, run_id="run-1")
+    first_bytes = (cfg.registry_dir / "player_registry.csv").read_bytes()
+
+    pipeline.resolve_all(cfg, con, run_id="run-2")
+    second_bytes = (cfg.registry_dir / "player_registry.csv").read_bytes()
+
+    assert first_bytes == second_bytes
+
+
+def test_player_attributes_placeholder_uid_replaced_for_resolved_records(cfg, con):
+    reg = Registry.load(cfg)
+    reg.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF",
+    )
+    reg.save(cfg)
+
+    df = _sleeper_df([_row("1", "Josh Allen", position="QB", team="BUF")])
+    meta = snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
+    con.execute(
+        "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
+        " status, bye_week) VALUES (?, 'sleeper', ?, 'QB', 'BUF', NULL, NULL)",
+        [pipeline._placeholder_uid("sleeper", "1"), meta.pulled_at],
+    )
+
+    pipeline.resolve_all(cfg, con, run_id="run-1")
+
+    row = con.execute(
+        "SELECT player_uid FROM player_attributes WHERE source = 'sleeper'"
+    ).fetchone()
+    assert row[0] is not None
+    assert not row[0].startswith(pipeline.UNRESOLVED_UID_PREFIX)
+    assert row[0].startswith("p") and row[0][1:].isdigit()
+
+
+def test_attribute_uid_update_collision_is_reported_not_crashed(cfg, con):
+    """Two source records that resolve to the SAME player_uid in the same pull
+    must not crash the whole run when both placeholder rows already exist in
+    player_attributes -- the primary key is (player_uid, source, as_of), so the
+    second UPDATE would otherwise collide with the first's new value. Fail
+    closed: skip and count the collision, do not raise, do not silently drop
+    the first row's real update."""
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF",
+    )
+    reg.save(cfg)
+
+    # Two distinct sleeper source_player_ids that both resolve via exact match
+    # to the same registry entry (a real-world duplicate upstream row).
+    df = _sleeper_df([
+        _row("1", "Josh Allen", position="QB", team="BUF"),
+        _row("2", "Josh Allen", position="QB", team="BUF"),
+    ])
+    meta = snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
+
+    # Simulate pull_all having already loaded both placeholder rows, AND a
+    # pre-existing row already sitting at the real uid for this (source, as_of)
+    # -- the exact scenario that makes the second UPDATE collide.
+    con.execute(
+        "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
+        " status, bye_week) VALUES (?, 'sleeper', ?, 'QB', 'BUF', NULL, NULL)",
+        [pipeline._placeholder_uid("sleeper", "1"), meta.pulled_at],
+    )
+    con.execute(
+        "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
+        " status, bye_week) VALUES (?, 'sleeper', ?, 'QB', 'BUF', NULL, NULL)",
+        [pipeline._placeholder_uid("sleeper", "2"), meta.pulled_at],
+    )
+    # Pre-seed the real uid's row at this exact (source, as_of) so the FIRST
+    # resolved update already collides -- proving no exception escapes and the
+    # collision count reflects it, not just the second-of-two case.
+    con.execute(
+        "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
+        " status, bye_week) VALUES (?, 'sleeper', ?, 'QB', 'BUF', NULL, NULL)",
+        [uid, meta.pulled_at],
+    )
+
+    summary = pipeline.resolve_all(cfg, con, run_id="run-1")  # must not raise
+
+    assert summary.attribute_update_collisions >= 1
+    # The pre-existing real-uid row must be untouched, not duplicated/crashed.
+    count = con.execute(
+        "SELECT count(*) FROM player_attributes WHERE player_uid = ? AND source = 'sleeper'",
+        [uid],
+    ).fetchone()[0]
+    assert count == 1
+
+
+def test_no_snapshots_present_gives_a_clear_message_no_crash(cfg, con):
+    summary = pipeline.resolve_all(cfg, con, run_id="run-1")
+    assert summary.ran is False
+    # No decisions should have been logged -- nothing to resolve against.
+    count = con.execute("SELECT count(*) FROM resolution_log").fetchone()[0]
+    assert count == 0
+
+
+def test_end_to_end_cli_identity_resolve_against_fixtures(monkeypatch, cfg, tmp_path):
+    """The full CLI command, driven against committed fixtures."""
+    import json
+
+    import httpx
+    import respx
+    from typer.testing import CliRunner
+
+    from ffdraft.cli import app
+
+    monkeypatch.chdir(cfg.root)
+    monkeypatch.delenv("FANTASYPROS_API_KEY", raising=False)
+    monkeypatch.setenv("FANTASYPROS_API_KEY", "KEY")
+
+    fixtures_dir = Path(__file__).parent / "fixtures"
+
+    raw_nflverse = pl.read_parquet(fixtures_dir / "ff_playerids.parquet")
+    monkeypatch.setattr("ffdraft.data.sources.nflverse.fetch_playerids", lambda: raw_nflverse)
+    raw_ffb = pl.read_csv(fixtures_dir / "ffb_player_ids.csv", infer_schema_length=0)
+    monkeypatch.setattr("ffdraft.data.sources.ffb_ids.fetch", lambda: raw_ffb)
+
+    runner = CliRunner()
+    with respx.mock:
+        sleeper_payload = json.loads((fixtures_dir / "sleeper_players.json").read_text())
+        respx.get("https://api.sleeper.app/v1/players/nfl").mock(
+            return_value=httpx.Response(200, json=sleeper_payload)
+        )
+        espn_players = json.loads((fixtures_dir / "espn_players.json").read_text())
+        espn_teams = json.loads((fixtures_dir / "espn_pro_teams.json").read_text())
+        respx.get(
+            "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/players"
+        ).mock(return_value=httpx.Response(200, json=espn_players))
+        respx.get("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026").mock(
+            return_value=httpx.Response(200, json={"settings": {"proTeams": [
+                {"id": int(k), "abbrev": v} for k, v in espn_teams.items()
+            ]}})
+        )
+        fp_players = json.loads((fixtures_dir / "fp_players.json").read_text())
+        respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
+            return_value=httpx.Response(200, json=fp_players)
+        )
+
+        pull_result = runner.invoke(app, ["players", "pull"])
+        assert pull_result.exit_code == 0, pull_result.stdout
+
+    resolve_result = runner.invoke(app, ["identity", "resolve"])
+    assert resolve_result.exit_code == 0, resolve_result.stdout
+    assert "run_id" in resolve_result.stdout
+
+    # The real proof the CLI is wired to pipeline.resolve_all rather than the
+    # old stub (which printed run_id and stopped without reading a snapshot):
+    # resolution_log and player_xref must actually be populated.
+    con = db.connect(cfg)
+    log_count = con.execute("SELECT count(*) FROM resolution_log").fetchone()[0]
+    xref_count = con.execute("SELECT count(*) FROM player_xref").fetchone()[0]
+    con.close()
+    assert log_count > 0, "identity resolve did not log any decisions -- still the stub?"
+    assert xref_count > 0, "identity resolve resolved nothing into player_xref"

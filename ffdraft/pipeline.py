@@ -1,19 +1,28 @@
-"""Pulls every configured player-universe source into a snapshot + player_attributes.
+"""Pulls every configured player-universe source into a snapshot + player_attributes,
+and resolves those snapshots into permanent player identities.
 
-Thin CLI callers (`ffdraft players pull`) delegate here so the logic is reachable
-by tests without going through `CliRunner` -- see docs/DEFERRED.md #3.1.
+Thin CLI callers (`ffdraft players pull`, `ffdraft identity resolve`) delegate here
+so the logic is reachable by tests without going through `CliRunner` -- see
+docs/DEFERRED.md #3.1 and #3.2.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+import uuid
+from dataclasses import dataclass, field
+from datetime import date, datetime, timezone
+from pathlib import Path
 
 import duckdb
 import httpx
+import polars as pl
 
 from ffdraft.config import Config
 from ffdraft.data import snapshot
 from ffdraft.data.ratelimit import RateLimiter
 from ffdraft.data.sources import espn, fantasypros, ffb_ids, nflverse, sleeper
+from ffdraft.identity import resolve as rz
+from ffdraft.identity.normalize import load_aliases
+from ffdraft.identity.registry import Registry, seed_dst_entries
 
 #: Every source this unit knows how to pull, in a fixed, deterministic order.
 #: Order matters only for the CLI's printed summary and for test determinism --
@@ -211,3 +220,309 @@ def pull_all(
             )
 
     return results
+
+
+# ---------------------------------------------------------------------------
+# `ffdraft identity resolve` -- turns pulled snapshots into resolved identities.
+# ---------------------------------------------------------------------------
+
+#: Sources whose snapshots ALSO serve as seed crosswalks (mfl_id plus native
+#: yahoo/sleeper/espn/fantasypros ids) -- see rz.build_seed_index and
+#: rz.SEED_ID_COLUMNS. Keyed by the seed name rz.METHOD_CONFIDENCE expects, so
+#: a typo here surfaces immediately as a KeyError out of build_seed_index
+#: rather than silently resolving at the wrong (or no) confidence tier.
+#: fantasypros is deliberately absent from this map even though its adapter
+#: emits the same crosswalk columns: it is resolved as an ordinary universe
+#: source below (its own player_id needs resolving, same as sleeper/espn), so
+#: treating it as a *seed* here would use it to resolve itself.
+_SEED_SOURCES = {
+    "nflverse": "seed_dynastyprocess",
+    "ffb_ids": "seed_ffb_ids",
+}
+
+#: Universe sources resolved against the registry once seeding is done.
+#: nflverse/ffb_ids are consumed as seeds only (they carry no "native" id of
+#: their own beyond the crosswalk); every other pulled source, fantasypros
+#: included, gets its own player_uid via rz.resolve_source.
+_UNIVERSE_SOURCES = ["fantasypros", "sleeper", "espn"]
+
+
+def _parse_birthdate(raw) -> date | None:
+    """Parse an adapter's birthdate string defensively.
+
+    Adapter frames carry birthdate as a string or null (see nflverse.to_records
+    et al.) -- never as a `date`. An unparseable or malformed value must become
+    None, not raise: registering seed players into the registry is a bulk
+    operation, and one bad upstream birthdate string must not crash the whole
+    resolve run. `get_or_assign` already treats a null birthdate as "not part
+    of the natural key", so downgrading to None here is safe, not lossy.
+    """
+    if not raw:
+        return None
+    try:
+        return date.fromisoformat(str(raw)[:10])
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class ResolveSummary:
+    run_id: str
+    #: {source: {outcome: count}}, e.g. {"sleeper": {"resolved": 900, "unresolved": 12}}.
+    by_source: dict[str, dict[str, int]] = field(default_factory=dict)
+    total_resolved: int = 0
+    total_escalated: int = 0  # ambiguous + unresolved, across every source
+    registry_size: int = 0
+    #: True only when at least one snapshot existed to resolve against. False
+    #: means the run did nothing (no snapshots) -- the CLI uses this to print
+    #: a clear "run `players pull` first" message instead of a 0%-looking report.
+    ran: bool = True
+    #: player_attributes rows that resolved to a real uid but could not be
+    #: UPDATEd because another row already occupies that (player_uid, source,
+    #: as_of) primary key -- see the module-level note on _apply_resolved_uids.
+    attribute_update_collisions: int = 0
+
+
+def _newest_snapshot_paths(con: duckdb.DuckDBPyConnection) -> dict[str, str]:
+    """{source: path} for the most recent 'ok' snapshot per source, by pulled_at.
+
+    Deliberately keyed off snapshot_log.pulled_at, never the snapshot directory
+    name -- directory names carry a uuid suffix (`{stamp}-{snapshot_id[:8]}`)
+    that is not safe to sort or glob for recency (two snapshots can share a
+    stamp; see the brief). DuckDB's window function picks the true newest row
+    per source in one query rather than requiring a second round-trip per
+    source.
+    """
+    rows = con.execute(
+        "SELECT source, path FROM ("
+        "  SELECT source, path, pulled_at,"
+        "         row_number() OVER (PARTITION BY source ORDER BY pulled_at DESC) AS rn"
+        "  FROM snapshot_log WHERE status = 'ok'"
+        ") WHERE rn = 1"
+    ).fetchall()
+    return {source: path for source, path in rows}
+
+
+def _read_seed_frame(cfg: Config, path: str) -> pl.DataFrame:
+    return snapshot.read_snapshot(Path(cfg.root) / path / "data.parquet")
+
+
+def _register_seed_players(reg: Registry, seed_records: pl.DataFrame, now: datetime) -> int:
+    """Register every PLAYER row from a seed crosswalk into the registry.
+
+    This is the step that decides whether measured coverage is ~0% or ~98%:
+    without it, universe sources are resolved against a registry containing
+    only the 32 DSTs, and every skill player is unresolved by construction.
+    Returns the number of rows processed (not the number of NEW uids -- most
+    calls are re-registrations of an already-known identity via
+    get_or_assign's natural-key dedup).
+    """
+    n = 0
+    for row in seed_records.iter_rows(named=True):
+        position = row.get("position") or None
+        if not position:
+            # A seed row with no position cannot form the (merge_name, position)
+            # natural key and has no gsis/mfl id path either in the pathological
+            # case of a fully-blank row -- get_or_assign would still accept it
+            # (kind="PLAYER" does not require any key), but registering an
+            # identity nothing can ever natural-key back onto is pure noise in
+            # the registry. Skip rather than pollute.
+            continue
+        reg.get_or_assign(
+            kind="PLAYER",
+            display_name=row.get("display_name") or "",
+            merge_name=row.get("merge_name") or None,
+            position=position,
+            birthdate=_parse_birthdate(row.get("birthdate")),
+            gsis_id=row.get("gsis_id") or None,
+            mfl_id=row.get("mfl_id") or None,
+            team_abbr=row.get("team_abbr") or None,
+            now=now,
+        )
+        n += 1
+    return n
+
+
+def _apply_resolved_uids(
+    con: duckdb.DuckDBPyConnection, source: str, decisions: list[rz.Decision]
+) -> int:
+    """Overwrite player_attributes placeholder uids with real ones for `resolved` decisions.
+
+    Targets rows with `player_uid LIKE 'unresolved:{source}:{spid}'` -- the exact
+    placeholder pull_all wrote for this (source, source_player_id) -- rather than
+    a bare `LIKE 'unresolved:%'` scan, so a decision for one source_player_id can
+    never touch another's row.
+
+    The primary key is (player_uid, source, as_of). Two DIFFERENT source records
+    resolving to the SAME player_uid within the same pull is possible (e.g. a
+    genuine duplicate upstream row) and would make the UPDATE collide with a row
+    that already carries that real uid for this (source, as_of). We fail closed
+    on that one row -- skip it and count it -- rather than let DuckDB raise and
+    abort every other update in the batch, since one bad collision must not
+    block hundreds of good ones.
+    """
+    collisions = 0
+    for d in decisions:
+        if d.outcome != "resolved" or d.chosen_uid is None:
+            continue
+        placeholder = _placeholder_uid(source, d.source_player_id)
+        existing = con.execute(
+            "SELECT 1 FROM player_attributes WHERE player_uid = ? AND source = ?",
+            [d.chosen_uid, source],
+        ).fetchone()
+        if existing is not None:
+            # The target (player_uid, source, as_of) row(s) already exist --
+            # updating the placeholder row to this uid would collide. Report
+            # rather than silently drop.
+            collisions += 1
+            continue
+        con.execute(
+            "UPDATE player_attributes SET player_uid = ? WHERE player_uid = ? AND source = ?",
+            [d.chosen_uid, placeholder, source],
+        )
+    return collisions
+
+
+def _upsert_player_xref(
+    con: duckdb.DuckDBPyConnection, decisions: list[rz.Decision], now: datetime
+) -> None:
+    """Insert/update player_xref for `resolved` decisions only.
+
+    `ambiguous` and `unresolved` decisions must never appear here -- they are
+    the review list's job (ffdraft identity review), and writing a guess into
+    the permanent crosswalk would defeat the entire fail-closed design: a
+    human reviewing an ambiguous case would find it already "resolved" and
+    have no reason to look.
+
+    first_seen_at is preserved across re-runs (only last_seen_at advances) --
+    that is the whole point of carrying two timestamp columns instead of one.
+    DuckDB's INSERT ... ON CONFLICT DO UPDATE lets us express "keep the old
+    first_seen_at, bump last_seen_at" in one statement per row rather than a
+    SELECT-then-branch.
+    """
+    for d in decisions:
+        if d.outcome != "resolved" or d.chosen_uid is None:
+            continue
+        con.execute(
+            "INSERT INTO player_xref (player_uid, source, source_player_id, confidence,"
+            " method, first_seen_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT (source, source_player_id) DO UPDATE SET"
+            " player_uid = excluded.player_uid, confidence = excluded.confidence,"
+            " method = excluded.method, last_seen_at = excluded.last_seen_at",
+            [d.chosen_uid, d.source, d.source_player_id, d.confidence, d.method, now, now],
+        )
+
+
+def resolve_all(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    *,
+    run_id: str | None = None,
+    now: datetime | None = None,
+) -> ResolveSummary:
+    """Turn every source's newest snapshot into resolved player identities.
+
+    Steps (see the brief for the full rationale of each):
+      1. Load the registry, ensure the 32 DSTs exist, save.
+      2. Read the newest 'ok' snapshot per source.
+      3. Register seed-source (nflverse, ffb_ids) players into the registry --
+         the step that determines whether coverage is ~0% or ~98%.
+      4. Build the seed index from those same seed frames.
+      5. Resolve every universe source (fantasypros, sleeper, espn) against
+         the now-populated registry.
+      6. Write every decision to resolution_log under one shared run_id.
+      7. Upsert `resolved` decisions into player_xref.
+      8. Replace player_attributes placeholder uids with real ones.
+      9. Save the registry again if seeding assigned any new uids.
+    """
+    run_id = run_id or str(uuid.uuid4())
+    now = now or datetime.now(timezone.utc)
+
+    reg = Registry.load(cfg)
+    seed_dst_entries(reg, now=now)
+    reg.save(cfg)
+
+    newest = _newest_snapshot_paths(con)
+    if not newest:
+        # Nothing pulled yet. Exiting cleanly here (rather than resolving
+        # against an empty set and reporting a hollow 0%) is deliberate: a 0%
+        # coverage number would look like a resolution FAILURE, when the real
+        # state is simply "no input yet" -- a different problem with a
+        # different fix (`ffdraft players pull`).
+        return ResolveSummary(run_id=run_id, registry_size=len(reg.entries), ran=False)
+
+    aliases = load_aliases(cfg)
+    overrides = rz.load_overrides(cfg)
+
+    # Step 3+4: seed the registry, then build the id-crosswalk index, from
+    # every seed source that actually has a snapshot. A seed source with no
+    # snapshot yet (e.g. only `players pull --sources sleeper` was ever run)
+    # is simply absent from `seeds` -- build_seed_index and the registration
+    # loop both tolerate a partial seed set.
+    seed_frames: dict[str, pl.DataFrame] = {}
+    for source, seed_name in _SEED_SOURCES.items():
+        path = newest.get(source)
+        if path is None:
+            continue
+        records = _read_seed_frame(cfg, path)
+        _register_seed_players(reg, records, now)
+        seed_frames[seed_name] = records
+
+    # fantasypros also carries crosswalk ids (yahoo/sleeper/espn ids alongside
+    # its own), so it seeds the index too -- but it is resolved as an ordinary
+    # universe source below, never registered as a seed player itself, since
+    # doing so would let it resolve against its own freshly-added entries.
+    fp_path = newest.get("fantasypros")
+    fp_records = _read_seed_frame(cfg, fp_path) if fp_path is not None else None
+    if fp_records is not None:
+        seed_frames["seed_fantasypros"] = fp_records
+
+    seed_index = rz.build_seed_index(reg, seed_frames)
+
+    all_decisions: list[rz.Decision] = []
+    by_source: dict[str, dict[str, int]] = {}
+    total_collisions = 0
+
+    for source in _UNIVERSE_SOURCES:
+        path = newest.get(source)
+        if path is None:
+            continue
+        records = _read_seed_frame(cfg, path)
+        decisions = rz.resolve_source(
+            reg, records, source=source, overrides=overrides,
+            aliases=aliases, seed_index=seed_index,
+        )
+        all_decisions.extend(decisions)
+
+        counts: dict[str, int] = {}
+        for d in decisions:
+            counts[d.outcome] = counts.get(d.outcome, 0) + 1
+        by_source[source] = counts
+
+        total_collisions += _apply_resolved_uids(con, source, decisions)
+
+    rz.write_resolution_log(con, run_id, all_decisions)
+    _upsert_player_xref(con, all_decisions, now)
+
+    # Registering seed players (step 3) may have assigned brand-new uids
+    # (a seed player never seen before) -- persist those. Re-running resolve
+    # against the SAME snapshots must not change any uid the second time
+    # (exit criterion 6): every seed player will already be present via its
+    # natural key, so get_or_assign returns the existing uid and this save()
+    # is a no-op diff.
+    reg.save(cfg)
+
+    total_resolved = sum(c.get("resolved", 0) for c in by_source.values())
+    total_escalated = sum(
+        c.get("ambiguous", 0) + c.get("unresolved", 0) for c in by_source.values()
+    )
+
+    return ResolveSummary(
+        run_id=run_id,
+        by_source=by_source,
+        total_resolved=total_resolved,
+        total_escalated=total_escalated,
+        registry_size=len(reg.entries),
+        ran=True,
+        attribute_update_collisions=total_collisions,
+    )

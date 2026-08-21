@@ -11,7 +11,6 @@ CLI code needs to change -- see the report for details.
 """
 from __future__ import annotations
 
-import uuid
 from datetime import datetime, timezone
 
 import duckdb
@@ -23,8 +22,6 @@ from ffdraft.config import load_config
 from ffdraft.data import db, retention
 from ffdraft.data.ratelimit import RateLimiter
 from ffdraft.identity import resolve as rz
-from ffdraft.identity.normalize import load_aliases
-from ffdraft.identity.registry import Registry, seed_dst_entries
 from ffdraft.identity.review import build_review, render_review
 
 app = typer.Typer(help="Fantasy football draft agent -- Phase 0 foundations.")
@@ -245,21 +242,34 @@ def players_pull() -> None:
 def identity_resolve() -> None:
     """Build player_xref from every configured source and log every decision.
 
-    Deliberately a thin shell (see docs/DEFERRED.md #3.2): it prepares the
-    registry and overrides but does not yet read snapshots or call
-    rz.resolve_source per source. Full wiring lands after Task 17.
+    Thin caller: all the real work (newest-snapshot selection, registry
+    seeding, per-source resolution, resolution_log/player_xref/player_attributes
+    writes) lives in ffdraft.pipeline.resolve_all so it is reachable by tests
+    without going through CliRunner (docs/DEFERRED.md #3.1/#3.2).
     """
     cfg, con = _ctx()
-    reg = Registry.load(cfg)
-    seed_dst_entries(reg)
-    reg.save(cfg)
+    summary = pipeline.resolve_all(cfg, con)
 
-    aliases = load_aliases(cfg)
-    overrides = rz.load_overrides(cfg)
-    run_id = str(uuid.uuid4())
-    typer.echo(f"run_id={run_id} registry={len(reg.entries)} overrides={len(overrides)}")
-    typer.echo("Pull sources with `ffdraft players pull`, then re-run to resolve.")
-    _ = aliases
+    if not summary.ran:
+        typer.echo(
+            f"run_id={summary.run_id} registry={summary.registry_size}"
+            " -- no snapshots found. Run `ffdraft players pull` first."
+        )
+        return
+
+    for source, counts in summary.by_source.items():
+        parts = " ".join(f"{outcome}={n}" for outcome, n in sorted(counts.items()))
+        typer.echo(f"  {source:<12} {parts}")
+
+    typer.echo(
+        f"\nrun_id={summary.run_id} registry={summary.registry_size}"
+        f" resolved={summary.total_resolved} escalated={summary.total_escalated}"
+    )
+    if summary.attribute_update_collisions:
+        typer.echo(
+            f"  {summary.attribute_update_collisions} player_attributes row(s) could not be"
+            " updated to their resolved uid (primary-key collision) -- see report"
+        )
 
 
 @identity_app.command("review")
