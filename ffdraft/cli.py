@@ -275,7 +275,7 @@ def identity_resolve() -> None:
 @identity_app.command("review")
 def identity_review() -> None:
     """The review list: blocking, ambiguous, low-confidence, informational."""
-    _, con = _ctx()
+    cfg, con = _ctx()
     rows = con.execute(
         "SELECT source, source_player_id, source_name, chosen_uid, method, confidence,"
         " runner_up_uid, runner_up_score, outcome FROM resolution_log"
@@ -286,7 +286,17 @@ def identity_review() -> None:
                     outcome=r[8])
         for r in rows
     ]
-    typer.echo(render_review(build_review(decisions)))
+    # Real draft-relevance, not the previous `build_review(decisions)` call
+    # with no relevance set at all -- which made EVERY unresolved player
+    # classify informational and left `blocking` permanently empty
+    # (docs/DEFERRED.md #2.2). cov.relevant_tuples is None-safe here: when
+    # coverage is not measurable (no ADP snapshot yet), pipeline.coverage
+    # returns an empty relevant_tuples, and build_review already treats an
+    # empty/None relevance set identically -- everything falls to
+    # informational rather than blocking, which is correct: with no ADP data
+    # there is no basis to call anything draft-relevant yet.
+    cov = pipeline.coverage(cfg, con)
+    typer.echo(render_review(build_review(decisions, cov.relevant_tuples)))
 
 
 @data_app.command("purge")
@@ -364,11 +374,36 @@ def doctor() -> None:
     snaps = con.execute("SELECT count(*) FROM snapshot_log WHERE status = 'ok'").fetchone()[0]
     typer.echo(f"  live snapshots         {snaps}")
 
-    rep = coverage_report(con)
-    typer.echo(f"  resolution coverage    {rep['pct']:.2f}% ({rep['resolved']}/{rep['total']})")
-    typer.echo(f"  needing review         {rep['blocking']}")
-    if rep["total"] and rep["pct"] < 98.0:
-        problems.append("coverage<98%")
+    # Real coverage against the project's headline exit criterion (>=98%
+    # identity resolution of the DRAFT-RELEVANT set) -- see pipeline.coverage
+    # for the full bridge between fantasypros_id space and player_uid space.
+    # Deliberately NOT coverage_report(con) above: that function measures
+    # every row in resolution_log, which includes the full source universes
+    # (thousands of practice-squad players a draft board never touches) --
+    # exactly the wrong denominator the brief calls out. coverage_report is
+    # kept only for its own direct callers/tests; doctor no longer uses it.
+    cov = pipeline.coverage(cfg, con)
+    if not cov.measurable:
+        # No ADP snapshot on disk yet -- report so, and do NOT fail the run.
+        # Reporting 0% here would read as "resolution is failing" when the
+        # real state is "nothing pulled yet"; the fix is `players pull`, not
+        # anything doctor itself can validate away (same spirit as the
+        # existing Yahoo-credential guard above: don't go red for a state
+        # the user cannot fix right now).
+        typer.echo(
+            "  resolution coverage    not measurable -- run `ffdraft players"
+            " pull` then `ffdraft identity resolve` first"
+        )
+    else:
+        typer.echo(
+            f"  resolution coverage    {cov.pct:.2f}% ({cov.resolved}/{cov.total})"
+        )
+        typer.echo(f"  needing review         {cov.blocking}")
+        if cov.pct < 98.0:
+            # Coverage IS measurable and genuinely below the exit-criterion
+            # threshold -- this is a real failure, not a "nothing to check
+            # yet" state, so it exits non-zero.
+            problems.append("coverage<98%")
 
     if problems:
         typer.echo(f"\nNOT READY: {', '.join(problems)}")

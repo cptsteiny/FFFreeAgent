@@ -238,6 +238,10 @@ def test_fantasypros_pull_writes_a_reference_snapshot(cfg, con, client, limiter,
     respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
         return_value=httpx.Response(200, json=payload)
     )
+    rankings_payload = json.loads((fixtures_dir / "fp_consensus_rankings.json").read_text())
+    respx.get("https://api.fantasypros.com/public/v2/json/nfl/2026/consensus-rankings").mock(
+        return_value=httpx.Response(200, json=rankings_payload)
+    )
 
     results = pipeline.pull_all(
         cfg, con, client=client, season=2026, limiter=limiter, api_key="KEY",
@@ -246,9 +250,48 @@ def test_fantasypros_pull_writes_a_reference_snapshot(cfg, con, client, limiter,
 
     assert results[0].error is None
     row = con.execute(
-        "SELECT source, entity, retention_class FROM snapshot_log WHERE source = 'fantasypros'"
+        "SELECT source, entity, retention_class FROM snapshot_log"
+        " WHERE source = 'fantasypros' AND entity = 'players'"
     ).fetchone()
     assert row == ("fantasypros", "players", "reference")
+
+
+@respx.mock
+def test_fantasypros_pull_also_snapshots_adp(cfg, con, client, limiter, fixtures_dir):
+    """pull_all must snapshot the consensus-rankings/ADP frame under its own
+    entity, not just the players frame -- pipeline.coverage (Unit 3) needs an
+    ADP snapshot on disk to compute draft-relevance, and nothing before this
+    unit ever wrote one (fetch_consensus_rankings/rankings_to_adp were dead
+    code from pull_all's perspective). Snapshotted under entity='adp' so it
+    never collides with the 'players' entity's own snapshot_log rows."""
+    players_payload = json.loads((fixtures_dir / "fp_players.json").read_text())
+    rankings_payload = json.loads((fixtures_dir / "fp_consensus_rankings.json").read_text())
+    respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
+        return_value=httpx.Response(200, json=players_payload)
+    )
+    respx.get("https://api.fantasypros.com/public/v2/json/nfl/2026/consensus-rankings").mock(
+        return_value=httpx.Response(200, json=rankings_payload)
+    )
+
+    results = pipeline.pull_all(
+        cfg, con, client=client, season=2026, limiter=limiter, api_key="KEY",
+        sources=["fantasypros"],
+    )
+
+    assert results[0].error is None
+    row = con.execute(
+        "SELECT source, entity, retention_class, row_count FROM snapshot_log"
+        " WHERE source = 'fantasypros' AND entity = 'adp'"
+    ).fetchone()
+    assert row is not None, "no adp snapshot was written for fantasypros"
+    assert row[:3] == ("fantasypros", "adp", "reference")
+    assert row[3] > 0
+    # The players snapshot must still exist too -- adding the adp snapshot
+    # must not replace it.
+    players_row = con.execute(
+        "SELECT count(*) FROM snapshot_log WHERE source = 'fantasypros' AND entity = 'players'"
+    ).fetchone()[0]
+    assert players_row == 1
 
 
 @respx.mock

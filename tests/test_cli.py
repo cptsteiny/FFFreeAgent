@@ -99,6 +99,105 @@ def test_doctor_exits_zero_when_clean(cfg):
             os.environ.pop(key, None)
 
 
+def _write_adp_snapshot_rows(cfg, con, rows: list[dict]) -> None:
+    """Write a fantasypros 'adp' snapshot directly, bypassing a real pull --
+    doctor's coverage wiring only needs a snapshot to exist on disk, not a
+    real fetch (NO NETWORK IN ANY TEST)."""
+    from datetime import datetime, timezone
+
+    import polars as pl
+
+    from ffdraft.data import snapshot
+    from ffdraft.data.sources.fantasypros import ADP_COLUMNS
+
+    schema = {c: (pl.Float64 if c in {"adp", "ecr", "tier"} else pl.Utf8) for c in ADP_COLUMNS}
+    df = pl.DataFrame(rows, schema=schema).select(ADP_COLUMNS)
+    snapshot.write_snapshot(
+        cfg, con, "fantasypros", "adp", df, retention_class="reference",
+        now=datetime(2026, 8, 20, 12, 0, tzinfo=timezone.utc),
+    )
+
+
+def _adp_row(fp_id: str, adp: float) -> dict:
+    return {
+        "fantasypros_id": fp_id, "display_name": f"Player {fp_id}",
+        "merge_name": f"player{fp_id}", "position": "WR", "team_abbr": "BUF",
+        "adp": adp, "ecr": adp, "tier": 1.0,
+    }
+
+
+def test_doctor_reports_not_measurable_when_no_adp_snapshot_exists(cfg):
+    """No `players pull` has run yet -- doctor must say coverage is not
+    measurable and must NOT fail the run for it (the user's only fix is
+    `ffdraft players pull`, not something doctor itself can validate away)."""
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 0, result.stdout
+    assert "not measurable" in result.stdout.lower()
+    assert "players pull" in result.stdout.lower()
+
+
+def _seed_two_of_four_resolved(cfg, con) -> None:
+    """draft-relevant: fp ids 1 and 2 (1 resolved, 1 unresolved -- 50%
+    draft-relevant coverage). Also seeds two IRRELEVANT resolution_log rows
+    (both resolved, source='yahoo', outside the n=2 ADP set) that the OLD
+    whole-resolution_log coverage_report() would count and the real
+    draft-relevant computation must NOT: with the irrelevant rows folded in,
+    the naive total is 4 resolved-or-not with 3 resolved = 75%, which is a
+    different (and still-passing, still <98%, still non-zero-exit) number
+    from the true 50% -- so a test asserting only "non-zero exit" or only
+    "the word coverage appears" would pass under either implementation. The
+    exact "50.00%" assertion is what actually distinguishes them."""
+    _write_adp_snapshot_rows(cfg, con, [_adp_row("1", 1.0), _adp_row("2", 2.0)])
+    con.execute(
+        "INSERT INTO player_xref (player_uid, source, source_player_id, confidence,"
+        " method, first_seen_at, last_seen_at) VALUES ('p00001', 'fantasypros', '1',"
+        " 0.9, 'exact', now(), now())"
+    )
+    con.executemany(
+        "INSERT INTO resolution_log (run_id, source, source_player_id, source_name,"
+        " chosen_uid, method, confidence, runner_up_uid, runner_up_score, outcome,"
+        " decided_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, now())",
+        [
+            ["r1", "fantasypros", "1", "A", "p00001", "exact", 0.9, None, None, "resolved"],
+            ["r1", "fantasypros", "2", "B", None, "fuzzy", 0.0, None, None, "unresolved"],
+            # Irrelevant to the n=2 draft-relevant set -- must not affect the
+            # reported percentage, unlike the old coverage_report().
+            ["r1", "yahoo", "irrelevant-1", "Z", "p00099", "exact", 0.9, None, None, "resolved"],
+            ["r1", "yahoo", "irrelevant-2", "Y", "p00098", "exact", 0.9, None, None, "resolved"],
+        ],
+    )
+    con.close()
+
+
+def test_doctor_exits_nonzero_when_coverage_is_below_98_percent(cfg):
+    """Real, measurable coverage below the 98% threshold is a genuine failure
+    and must exit non-zero -- this is the whole point of the exit criterion."""
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    _seed_two_of_four_resolved(cfg, con)
+
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1, result.stdout
+    assert "coverage" in result.stdout.lower()
+    # True draft-relevant coverage is 1/2 = 50.00% -- proof the number comes
+    # from the draft-relevant set, not the whole resolution_log (which would
+    # read 3/4 = 75.00% once the two irrelevant 'yahoo' rows are folded in).
+    assert "50.00%" in result.stdout
+    assert "75.00%" not in result.stdout
+
+
+def test_doctor_prints_blocking_count_from_real_coverage(cfg):
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    _seed_two_of_four_resolved(cfg, con)
+
+    result = runner.invoke(app, ["doctor"])
+    # The blocking count doctor reports must come from real draft-relevant
+    # coverage (1 unresolved draft-relevant player here), not the old
+    # full-resolution_log coverage_report() blocking count.
+    assert "needing review         1" in result.stdout
+
+
 def test_auth_status_without_token_is_clear():
     result = runner.invoke(app, ["auth", "status"])
     assert result.exit_code != 0
@@ -203,6 +302,10 @@ def _mock_all_sources(monkeypatch):
     respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
         return_value=httpx.Response(200, json=fp_players)
     )
+    fp_rankings = json.loads((FIXTURES_DIR / "fp_consensus_rankings.json").read_text())
+    respx.get("https://api.fantasypros.com/public/v2/json/nfl/2026/consensus-rankings").mock(
+        return_value=httpx.Response(200, json=fp_rankings)
+    )
 
 
 @respx.mock
@@ -260,6 +363,39 @@ def test_identity_review_renders_without_yahoo_credential():
     result = runner.invoke(app, ["identity", "review"])
     assert result.exception is None
     assert result.exit_code == 0
+
+
+def test_identity_review_surfaces_a_blocking_item_for_unresolved_draft_relevant_player(cfg):
+    """`identity review` currently calls build_review(decisions) with no
+    relevance set, so every unresolved player classifies informational and
+    nothing is ever blocking (docs/DEFERRED.md #2.2). Wiring the real
+    draft-relevant tuple set (from pipeline.coverage) must make a genuinely
+    unresolved, draft-relevant fantasypros player surface as blocking, with
+    a paste-ready manual_overrides.csv line -- exit criterion 4."""
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    _write_adp_snapshot_rows(cfg, con, [_adp_row("1", 1.0)])
+    con.execute(
+        "INSERT INTO resolution_log (run_id, source, source_player_id, source_name,"
+        " chosen_uid, method, confidence, runner_up_uid, runner_up_score, outcome,"
+        " decided_at) VALUES ('r1', 'fantasypros', '1', 'Some Guy', NULL, 'fuzzy',"
+        " 0.0, NULL, NULL, 'unresolved', now())"
+    )
+    con.close()
+
+    result = runner.invoke(app, ["identity", "review"])
+
+    assert result.exit_code == 0, result.stdout
+    # The `=== blocking (n) ===` section header build_review emits -- NOT a
+    # substring check against a player name, which is a trap this test
+    # walked into once already (a fixture named "Blocking Guy" made a bare
+    # `"blocking" in stdout` assertion pass vacuously even while the real
+    # output read "=== informational (1) ==="). render_review lower-cases
+    # nothing, so match the literal header text.
+    assert "=== blocking (1) ===" in result.stdout
+    assert "=== informational" not in result.stdout
+    # A paste-ready manual_overrides.csv line: source,source_player_id,<player_uid>,name
+    assert "fantasypros,1,<player_uid>,Some Guy" in result.stdout
 
 
 def test_coverage_report_computes_percentage(cfg):

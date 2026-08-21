@@ -7,10 +7,10 @@ reason. Nothing here currently breaks a test or an exit criterion.
 Items are grouped by what unblocks them, because most are waiting on a thing rather than on
 a decision.
 
-**As of 2026-08-20: Phase 0 tasks 1–11, 16 and 17 are complete and reviewed; `players pull`
-and `identity resolve` are both fully wired (§3.1, §3.2); 282 tests pass. Tasks 12–15 are
-blocked on Yahoo. Wiring `identity resolve`'s coverage number into `ffdraft doctor` is the
-next actionable work.**
+**As of 2026-08-20: Phase 0 tasks 1–11, 16 and 17 are complete and reviewed; `players pull`,
+`identity resolve`, and the ≥98% coverage measurement (`pipeline.coverage`, wired into both
+`ffdraft doctor` and `ffdraft identity review`) are all fully wired (§2.2, §3.1, §3.2); 296
+tests pass. Tasks 12–15 are blocked on Yahoo -- that is the only work left in this phase.**
 
 **Status key:** `blocked` (waiting on an external gate) · `open` (actionable now) ·
 `accepted` (a trade-off we chose and are not planning to change)
@@ -35,7 +35,7 @@ ordered to proceed without it.
 | # | Item | Status |
 |---|---|---|
 | 2.1 | **The fuzzy thresholds now have a first real measurement (Task 16, 2026-08-20).** FantasyPros gave the first meaningful cross-source overlap (FP↔ESPN: 193/202 on `(merge_name, position)`; previously seed↔Sleeper was 0). Resolving 202 ESPN records against a FantasyPros-seeded registry: **193 resolved (95.5%) — 161 `exact`, 32 `dst`, 0 fuzzy, 0 ambiguous, 9 unresolved.** The 9 scored 32–52, far below the 88 floor, so they are genuinely absent from the registry rather than threshold misses. **`FUZZY_MIN_SCORE = 88.0` / `FUZZY_MIN_MARGIN = 5.0` are causing neither false escalation nor risky merges on real data.** Still worth re-measuring once Yahoo (Task 14) adds a source with different name conventions, since fuzzy never actually fired here. Standing instruction: tune toward *more* escalation, never less. | measured, keep |
-| 2.2 | **`draft_relevant_ids` now works (Task 16).** Real ADP is available, so a caller can build the set and unresolved draft-relevant players will classify as `blocking`. Still open: nothing wires it into `ffdraft doctor` yet — that happens with §3 below. **Risk to watch:** if the ADP set is incomplete, a genuinely blocking player is silently classified informational. Note `draft_relevant_ids(adp, n)` deliberately returns more than `n`: every K and DST is included regardless of ADP, since they draft late but must still resolve for exit criterion 3. | open (wire in §3) |
+| 2.2 | ~~`draft_relevant_ids` wiring~~ **FIXED (Unit 3).** `pipeline.coverage(cfg, con, *, n=300)` bridges fantasypros_id space (`draft_relevant_ids`) to player_uid space (`player_xref`), then wires the result into both `ffdraft doctor` (≥98% gate) and `ffdraft identity review` (`build_review`'s `draft_relevant_ids` argument, so unresolved draft-relevant players finally classify `blocking` instead of always `informational`). The trap this item warned about — an unresolved draft-relevant player has no `player_xref` row by construction, so walking xref alone silently drops it from the denominator — is handled by starting from `draft_relevant_ids` itself and treating any fantasypros id with no xref hit as an unresolved member of the denominator (via its `resolution_log` row), never by omission. `pull_all` was extended to also snapshot the consensus-rankings/ADP frame (`fantasypros.rankings_to_adp`) under its own `entity='adp'`, since nothing previously wrote one. No ADP snapshot on disk → `CoverageReport.measurable=False`, and `doctor` reports "not measurable" rather than a lying 0%/100%, without failing the run. **Measured coverage against the committed unit-test fixtures is 20.35% (35/172), 137 blocking** — driven by the same fixture-overlap poverty noted in §3.2 (nflverse↔sleeper overlap is 0; the one real-overlap pairing is FantasyPros↔ESPN at 193/202), not a defect in the bridge itself. See the Unit 3 report for the full breakdown and what representative measurement would take. | closed |
 
 ## 3. Wiring left for after Task 17
 

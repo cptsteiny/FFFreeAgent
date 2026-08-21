@@ -368,6 +368,10 @@ def test_end_to_end_cli_identity_resolve_against_fixtures(monkeypatch, cfg, tmp_
         respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
             return_value=httpx.Response(200, json=fp_players)
         )
+        fp_rankings = json.loads((fixtures_dir / "fp_consensus_rankings.json").read_text())
+        respx.get("https://api.fantasypros.com/public/v2/json/nfl/2026/consensus-rankings").mock(
+            return_value=httpx.Response(200, json=fp_rankings)
+        )
 
         pull_result = runner.invoke(app, ["players", "pull"])
         assert pull_result.exit_code == 0, pull_result.stdout

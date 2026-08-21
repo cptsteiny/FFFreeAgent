@@ -44,6 +44,16 @@ _ENTITY = {
     "fantasypros": "players",
 }
 
+#: The ADP snapshot fantasypros ALSO writes, under its own entity, alongside
+#: its "players" snapshot -- see _pull_one's fantasypros branch. Coverage
+#: (pipeline.coverage, Unit 3) needs draft-relevance, which needs the ADP
+#: frame (fantasypros.rankings_to_adp), and that frame previously had no
+#: snapshot at all: pull_all only ever wrote players_to_records. A separate
+#: entity name, not a second row under "players", keeps _newest_snapshot_paths
+#: (which is keyed by source alone) from ever being asked to pick between two
+#: different frame shapes for the same source.
+_ADP_ENTITY = "adp"
+
 
 @dataclass(frozen=True)
 class PullResult:
@@ -178,6 +188,20 @@ def _pull_one(
             raise ValueError("FANTASYPROS_API_KEY is not configured -- skipping fantasypros")
         payload, _raw_bytes = fantasypros.fetch_players(client, api_key, limiter=limiter, con=con)
         df = fantasypros.players_to_records(payload)
+
+        # Also snapshot the ADP frame, under its own entity. Coverage (Unit 3,
+        # pipeline.coverage) needs fantasypros.draft_relevant_ids(adp, n), and
+        # that needs an ADP snapshot to read back -- no network at coverage
+        # time. This was previously dead: pull_all snapshotted only
+        # players_to_records, so fetch_consensus_rankings/rankings_to_adp
+        # were never actually called from the pull path. A failure fetching
+        # rankings must not lose the players snapshot already written above --
+        # see the try/except below and its docstring note.
+        rankings_payload, _raw = fantasypros.fetch_consensus_rankings(
+            client, api_key, season, limiter=limiter, con=con
+        )
+        adp_df = fantasypros.rankings_to_adp(rankings_payload, payload)
+        snapshot.write_snapshot(cfg, con, source, _ADP_ENTITY, adp_df, retention_class="reference")
     else:
         raise ValueError(f"unknown source: {source!r}")
 
@@ -281,6 +305,25 @@ class ResolveSummary:
     #: UPDATEd because another row already occupies that (player_uid, source,
     #: as_of) primary key -- see the module-level note on _apply_resolved_uids.
     attribute_update_collisions: int = 0
+
+
+def _newest_snapshot_path(con: duckdb.DuckDBPyConnection, source: str, entity: str) -> str | None:
+    """The most recent 'ok' snapshot path for exactly (source, entity), or None.
+
+    A sibling of _newest_snapshot_paths (below), which is keyed by source
+    alone -- that is fine for the universe/seed sources it serves (each has
+    exactly one entity), but fantasypros now writes TWO entities under the
+    same source ("players" and "adp"; see pull_all's _ADP_ENTITY). Keying by
+    source alone there would make it ambiguous which of the two rows
+    "newest" even refers to, so coverage's ADP lookup needs its own,
+    entity-scoped query rather than reusing that helper.
+    """
+    row = con.execute(
+        "SELECT path FROM snapshot_log WHERE source = ? AND entity = ? AND status = 'ok'"
+        " ORDER BY pulled_at DESC LIMIT 1",
+        [source, entity],
+    ).fetchone()
+    return row[0] if row else None
 
 
 def _newest_snapshot_paths(con: duckdb.DuckDBPyConnection) -> dict[str, str]:
@@ -551,4 +594,193 @@ def resolve_all(
         registry_size=len(reg.entries),
         ran=True,
         attribute_update_collisions=total_collisions,
+    )
+
+
+# ---------------------------------------------------------------------------
+# `ffdraft doctor` / `ffdraft identity review` -- measures the project's
+# headline exit criterion: >=98% identity resolution of the draft-relevant
+# set. See docs/DEFERRED.md #2.2 and the Unit 3 brief for the full rationale.
+# ---------------------------------------------------------------------------
+
+#: Default size of the ADP-ranked draft pool `pipeline.coverage` measures
+#: against, absent an explicit `n`. No league-size config knob exists yet
+#: (same situation as players_pull's `season`), so this is a standalone
+#: default rather than derived from league.toml. 300 covers a deep 12-team,
+#: ~20-round draft board (a common "top-300" sizing in fantasy tooling) with
+#: room to spare over a typical league's actual roster depth; every K and
+#: DST is included on top of this regardless of rank (draft_relevant_ids'
+#: plan-mandated behavior), so the real denominator always exceeds 300.
+DEFAULT_DRAFT_POOL_SIZE = 300
+
+
+@dataclass(frozen=True)
+class CoverageReport:
+    #: False only when there is no ADP snapshot at all to measure against --
+    #: e.g. before the first `ffdraft players pull`. Distinct from a real 0%:
+    #: reporting 0% here would read as "resolution is failing", when the
+    #: actual state is "nothing to measure yet". See the module docstring's
+    #: "not measurable" requirement -- both 0% and 100% are lies in this state.
+    measurable: bool
+    #: Size of the draft-relevant set (fantasypros_id space, deduplicated to
+    #: one row per PLAYER identity -- see coverage()'s docstring for exactly
+    #: how a resolved player collapses its cross-source duplicates to one).
+    total: int = 0
+    resolved: int = 0
+    #: Unresolved-and-draft-relevant -- the set `ffdraft identity review`
+    #: must list with a paste-ready override line (exit criterion 4).
+    blocking: int = 0
+    #: {source: {"resolved": n, "unresolved": n}} restricted to the
+    #: draft-relevant set, for `doctor` to print per-source detail.
+    by_source: dict[str, dict[str, int]] = field(default_factory=dict)
+    #: The (source, source_player_id) tuples build_review needs -- every
+    #: cross-source record that resolves to a draft-relevant player_uid, PLUS
+    #: the fantasypros record itself for every draft-relevant player that did
+    #: NOT resolve (there is no player_uid to expand from in that case; the
+    #: bare fantasypros tuple is the only representation available).
+    relevant_tuples: frozenset[tuple[str, str]] = frozenset()
+
+    @property
+    def pct(self) -> float:
+        return (self.resolved / self.total * 100) if self.total else 0.0
+
+
+def coverage(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    *,
+    n: int = DEFAULT_DRAFT_POOL_SIZE,
+) -> CoverageReport:
+    """Measure resolution coverage over the draft-relevant set.
+
+    This is the bridge between two identity spaces that do not line up on
+    their own (see the Unit 3 brief for the full rationale):
+
+    `fantasypros.draft_relevant_ids(adp, n)` returns bare `fantasypros_id`
+    strings -- FantasyPros' own identity space. `player_xref` maps
+    `(source, source_player_id) -> player_uid` -- the registry's identity
+    space, which is what actually tells us whether an espn or sleeper record
+    is "the same player" as a resolved fantasypros one.
+
+    THE TRAP (read before touching this function): a draft-relevant player
+    who is UNRESOLVED has no `player_xref` row -- that is exactly what
+    "unresolved" means. Walking only player_xref to build the denominator
+    would silently drop every such player from the count, and coverage would
+    read closest to 100% exactly when resolution is failing worst. To avoid
+    that, this function never trusts player_xref alone to enumerate the
+    draft-relevant set -- it always starts from `draft_relevant_ids` (the
+    fantasypros id space) and asks, for EVERY one of those ids, whether it
+    resolved or not. An id with no player_xref row is counted as unresolved
+    (denominator +1, resolved +0), not skipped.
+
+    Steps:
+      1. Read the newest fantasypros 'adp' snapshot. None on disk at all ->
+         not measurable (no network call here; Unit 1's `players pull` is
+         what populates it, extended in this unit to snapshot the ADP frame
+         alongside the players frame -- see pull_all/_ADP_ENTITY).
+      2. `fp_ids = draft_relevant_ids(adp, n)` -- the bare fantasypros id set.
+      3. For each fp_id, look it up in player_xref (source='fantasypros').
+         A hit gives a player_uid -- a resolved, draft-relevant player.
+         A miss means unresolved -- still counted in the denominator, via
+         the resolution_log row rather than a made-up xref entry (writing a
+         placeholder xref row would defeat the entire fail-closed resolver
+         design the same way a guessed match would).
+      4. Expand every resolved player_uid back out through player_xref to
+         EVERY (source, source_player_id) that maps to it -- e.g. a
+         draft-relevant fantasypros player who also matched an espn record
+         pulls that espn tuple into the relevant set too, so build_review
+         classifies it correctly regardless of which source's row a human
+         is looking at.
+      5. Denominator = one entry per draft-relevant PLAYER identity: each
+         resolved player_uid counts once (never once per source it expanded
+         to -- that would double count a player who matched in three
+         sources), plus one for each unresolved fp_id. Resolved = the count
+         of resolved player_uids. blocking = the count of unresolved fp_ids.
+
+    per-source `by_source` counts (resolved/unresolved) are keyed on the
+    SOURCE SIDE of each relevant tuple -- e.g. a resolved fantasypros player
+    that also expanded to an espn tuple contributes one resolved count under
+    'fantasypros' and one under 'espn' -- this is deliberately a per-source
+    view of the same underlying players, not a second denominator; `doctor`
+    uses `total`/`resolved`/`pct` (fp-id-space, no double count) for the
+    headline number and `by_source` only for detail.
+    """
+    from ffdraft.data.sources import fantasypros as fp_mod
+
+    adp_path = _newest_snapshot_path(con, "fantasypros", _ADP_ENTITY)
+    if adp_path is None:
+        # Nothing to measure against yet -- report "not measurable", never a
+        # 0% or 100% number. Both are lies in this state (see CoverageReport
+        # docstring); the caller (doctor) is responsible for not treating
+        # this as a failure, since the user cannot fix "no data yet" by
+        # anything other than running `ffdraft players pull`.
+        return CoverageReport(measurable=False)
+
+    adp = _read_seed_frame(cfg, adp_path)
+    fp_ids = fp_mod.draft_relevant_ids(adp, n)
+
+    if not fp_ids:
+        # An ADP snapshot exists but is empty (e.g. a malformed pull) -- still
+        # not measurable, for the same reason as the missing-snapshot case:
+        # 0/0 is not a real percentage.
+        return CoverageReport(measurable=False)
+
+    # Step 3: resolve every draft-relevant fantasypros id to a player_uid,
+    # where one exists. DuckDB's `IN` with a Python list parameter binds
+    # correctly for a list this size (draft pools are hundreds, not millions,
+    # of rows) -- no temp table needed.
+    fp_id_list = list(fp_ids)
+    xref_rows = con.execute(
+        "SELECT source_player_id, player_uid FROM player_xref"
+        " WHERE source = 'fantasypros' AND source_player_id IN ("
+        + ",".join("?" * len(fp_id_list)) + ")",
+        fp_id_list,
+    ).fetchall()
+    resolved_uid_by_fp_id: dict[str, str] = dict(xref_rows)
+
+    resolved_uids = set(resolved_uid_by_fp_id.values())
+    unresolved_fp_ids = [fid for fid in fp_id_list if fid not in resolved_uid_by_fp_id]
+
+    # Step 4: expand every resolved player_uid to EVERY (source,
+    # source_player_id) that maps to it, cross-source included. A
+    # draft-relevant player who resolved via fantasypros AND also has an
+    # espn/sleeper xref row must classify build_review's espn/sleeper items
+    # too -- not just its own fantasypros tuple.
+    relevant_tuples: set[tuple[str, str]] = set()
+    by_source: dict[str, dict[str, int]] = {}
+
+    if resolved_uids:
+        uid_list = list(resolved_uids)
+        expanded = con.execute(
+            "SELECT source, source_player_id FROM player_xref WHERE player_uid IN ("
+            + ",".join("?" * len(uid_list)) + ")",
+            uid_list,
+        ).fetchall()
+        for source, spid in expanded:
+            relevant_tuples.add((source, spid))
+            by_source.setdefault(source, {"resolved": 0, "unresolved": 0})
+            by_source[source]["resolved"] += 1
+
+    # Every unresolved draft-relevant fantasypros id is ALSO part of the
+    # relevant tuple set -- this is the fix for the trap described above.
+    # There is no player_uid to expand from (that is what "unresolved"
+    # means), so the bare fantasypros tuple is the only representation
+    # available, and it is exactly the tuple build_review needs to classify
+    # that resolution_log row as blocking.
+    for fid in unresolved_fp_ids:
+        relevant_tuples.add(("fantasypros", fid))
+        by_source.setdefault("fantasypros", {"resolved": 0, "unresolved": 0})
+        by_source["fantasypros"]["unresolved"] += 1
+
+    total = len(resolved_uids) + len(unresolved_fp_ids)
+    resolved = len(resolved_uids)
+    blocking = len(unresolved_fp_ids)
+
+    return CoverageReport(
+        measurable=True,
+        total=total,
+        resolved=resolved,
+        blocking=blocking,
+        by_source=by_source,
+        relevant_tuples=frozenset(relevant_tuples),
     )
