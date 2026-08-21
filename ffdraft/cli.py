@@ -12,12 +12,16 @@ CLI code needs to change -- see the report for details.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timezone
 
 import duckdb
+import httpx
 import typer
 
+from ffdraft import pipeline
 from ffdraft.config import load_config
 from ffdraft.data import db, retention
+from ffdraft.data.ratelimit import RateLimiter
 from ffdraft.identity import resolve as rz
 from ffdraft.identity.normalize import load_aliases
 from ffdraft.identity.registry import Registry, seed_dst_entries
@@ -200,15 +204,34 @@ def league_show() -> None:
 def players_pull() -> None:
     """Pull every configured player-universe source into a snapshot.
 
-    Deliberately a thin shell (see docs/DEFERRED.md #3.1): full wiring -- calling
-    each adapter's fetch/to_records, writing snapshots, loading player_attributes
-    -- lands after Task 17 once captured fixtures confirm real payload shapes.
+    Thin caller: all the real work (fetch/to_records per adapter, writing
+    snapshots, loading player_attributes, per-source failure isolation) lives
+    in ffdraft.pipeline.pull_all so it is reachable by tests without going
+    through CliRunner (docs/DEFERRED.md #3.1).
     """
-    _ctx()
-    typer.echo(
-        "players pull is not wired yet (docs/DEFERRED.md #3.1) -- "
-        "no sources were pulled."
-    )
+    cfg, con = _ctx()
+    # No season config knob exists yet (nothing else in Config needs one) --
+    # the current calendar year is the only defensible default for "this
+    # draft's season" until a real one is introduced.
+    season = datetime.now(timezone.utc).year
+
+    with httpx.Client() as client:
+        results = pipeline.pull_all(
+            cfg, con, client=client, season=season, limiter=RateLimiter(),
+            api_key=cfg.fantasypros_api_key,
+        )
+
+    failed = [r for r in results if r.error is not None]
+    for r in results:
+        if r.error is not None:
+            typer.echo(f"  {r.source:<12} FAILED: {r.error}")
+        else:
+            typer.echo(f"  {r.source:<12} {r.row_count} rows -> snapshot {r.snapshot_id}")
+
+    if failed:
+        typer.echo(f"\n{len(failed)} of {len(results)} source(s) failed.")
+        raise typer.Exit(1)
+    typer.echo(f"\nAll {len(results)} source(s) pulled successfully.")
 
 
 @identity_app.command("resolve")

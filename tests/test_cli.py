@@ -1,6 +1,12 @@
+import json
 import types
+from pathlib import Path
+
 import duckdb
+import httpx
+import polars as pl
 import pytest
+import respx
 from typer.testing import CliRunner
 
 from ffdraft import cli
@@ -8,6 +14,8 @@ from ffdraft.cli import app, coverage_report
 from ffdraft.data import db
 
 runner = CliRunner()
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
 
 
 @pytest.fixture(autouse=True)
@@ -128,9 +136,108 @@ def test_data_purge_reports_zero_when_nothing_expired():
     assert "0" in result.stdout
 
 
-def test_players_pull_does_not_crash_without_credentials():
+@respx.mock
+def test_players_pull_does_not_crash_without_credentials(monkeypatch):
+    # Every source is made to fail cleanly (no live network allowed in tests,
+    # no FANTASYPROS_API_KEY configured) and that must be reported as a
+    # PullResult.error, not raised -- see
+    # test_players_pull_reports_a_per_source_summary for the mocked,
+    # fully-successful path. nflverse/ffb_ids have no HTTP call to intercept
+    # (per the brief) so they're monkeypatched to raise instead.
+    def _boom():
+        raise RuntimeError("no network in tests")
+
+    monkeypatch.setattr("ffdraft.data.sources.nflverse.fetch_playerids", _boom)
+    monkeypatch.setattr("ffdraft.data.sources.ffb_ids.fetch", _boom)
+    respx.get("https://api.sleeper.app/v1/players/nfl").mock(side_effect=httpx.ConnectError("no network"))
+    respx.get(
+        "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026"
+    ).mock(side_effect=httpx.ConnectError("no network"))
+    respx.get(
+        "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/players"
+    ).mock(side_effect=httpx.ConnectError("no network"))
+
     result = runner.invoke(app, ["players", "pull"])
-    assert result.exception is None
+    # A clean `typer.Exit(1)` surfaces as SystemExit(1) through CliRunner --
+    # that IS the non-crashing path (see doctor's and data purge's own tests,
+    # which check exit_code rather than exception is None for their failure
+    # branches). What must never happen is an unhandled exception escaping
+    # pull_all's per-source try/except and reaching here as anything else.
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert result.exit_code != 0  # every source failed
+
+
+def _mock_all_sources(monkeypatch):
+    """Mock every one of the five sources' fetch calls against the committed
+    fixtures. nflverse/ffb_ids are monkeypatched (no HTTP call to intercept,
+    per the brief); sleeper/espn/fantasypros go through respx."""
+    raw_nflverse = pl.read_parquet(FIXTURES_DIR / "ff_playerids.parquet")
+    monkeypatch.setattr("ffdraft.data.sources.nflverse.fetch_playerids", lambda: raw_nflverse)
+
+    raw_ffb = pl.read_csv(FIXTURES_DIR / "ffb_player_ids.csv", infer_schema_length=0)
+    monkeypatch.setattr("ffdraft.data.sources.ffb_ids.fetch", lambda: raw_ffb)
+
+    sleeper_payload = json.loads((FIXTURES_DIR / "sleeper_players.json").read_text())
+    respx.get("https://api.sleeper.app/v1/players/nfl").mock(
+        return_value=httpx.Response(200, json=sleeper_payload)
+    )
+
+    espn_players = json.loads((FIXTURES_DIR / "espn_players.json").read_text())
+    espn_teams = json.loads((FIXTURES_DIR / "espn_pro_teams.json").read_text())
+    respx.get(
+        "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/players"
+    ).mock(return_value=httpx.Response(200, json=espn_players))
+    respx.get("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026").mock(
+        return_value=httpx.Response(200, json={"settings": {"proTeams": [
+            {"id": int(k), "abbrev": v} for k, v in espn_teams.items()
+        ]}})
+    )
+
+    fp_players = json.loads((FIXTURES_DIR / "fp_players.json").read_text())
+    respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
+        return_value=httpx.Response(200, json=fp_players)
+    )
+
+
+@respx.mock
+def test_players_pull_reports_a_per_source_summary(monkeypatch):
+    """The end-to-end CLI command, driven against fixtures: every source pulls
+    successfully and the summary names each one so tests (and a human) don't
+    have to parse free-form stdout to know what happened."""
+    _mock_all_sources(monkeypatch)
+    monkeypatch.setenv("FANTASYPROS_API_KEY", "KEY")
+
+    result = runner.invoke(app, ["players", "pull"])
+
+    assert result.exit_code == 0, result.stdout
+    for source in ("nflverse", "ffb_ids", "sleeper", "espn", "fantasypros"):
+        assert source in result.stdout
+
+
+@respx.mock
+def test_players_pull_missing_fantasypros_key_is_reported_not_crashed(monkeypatch):
+    _mock_all_sources(monkeypatch)
+    # FANTASYPROS_API_KEY deliberately left unset -- the other four sources
+    # still succeed, so the run correctly still exits non-zero overall (one
+    # of five sources failed); what matters here is that it is a clean,
+    # readable report rather than a crash.
+    result = runner.invoke(app, ["players", "pull"])
+
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "fantasypros" in result.stdout.lower()
+    assert "key" in result.stdout.lower()
+
+
+@respx.mock
+def test_players_pull_exits_nonzero_when_a_source_fails(monkeypatch):
+    _mock_all_sources(monkeypatch)
+    monkeypatch.setenv("FANTASYPROS_API_KEY", "KEY")
+    # Override sleeper with a failure after the base mocks are installed.
+    respx.get("https://api.sleeper.app/v1/players/nfl").mock(return_value=httpx.Response(500))
+
+    result = runner.invoke(app, ["players", "pull"])
+
+    assert result.exit_code != 0
 
 
 def test_identity_resolve_does_not_crash_without_credentials():
