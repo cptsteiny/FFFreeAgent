@@ -226,7 +226,14 @@ def players_pull() -> None:
         if r.error is not None:
             typer.echo(f"  {r.source:<12} FAILED: {r.error}")
         else:
-            typer.echo(f"  {r.source:<12} {r.row_count} rows -> snapshot {r.snapshot_id}")
+            line = f"  {r.source:<12} {r.row_count} rows -> snapshot {r.snapshot_id}"
+            if r.skipped_null_id:
+                # Fail-closed rows (null source_player_id), not a crash -- see
+                # pipeline._load_player_attributes. Surfaced here so a source
+                # quietly dropping rows shows up in the summary a human reads,
+                # not just in a return value nobody looks at.
+                line += f" ({r.skipped_null_id} skipped: null source_player_id)"
+            typer.echo(line)
 
     if failed:
         typer.echo(f"\n{len(failed)} of {len(results)} source(s) failed.")

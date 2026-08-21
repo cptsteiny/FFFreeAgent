@@ -46,9 +46,11 @@ def test_sleeper_pull_writes_a_reference_snapshot(cfg, con, client, limiter, fix
 
 
 @respx.mock
-def test_sleeper_pull_loads_player_attributes_with_null_uid(cfg, con, client, limiter, fixtures_dir):
-    """player_uid is not known at pull time -- resolution is Unit 2's job. We leave
-    it NULL rather than invent a fake uid namespace that would corrupt the registry."""
+def test_sleeper_pull_loads_player_attributes_with_placeholder_uid(cfg, con, client, limiter, fixtures_dir):
+    """player_uid is not known at pull time -- resolution is Unit 2's job. DuckDB
+    enforces NOT NULL on every PRIMARY KEY column, so we can't leave it NULL; we
+    write a clearly-marked placeholder (UNRESOLVED_UID_PREFIX) instead, shaped so
+    it can never collide with a real registry uid."""
     payload = json.loads((fixtures_dir / "sleeper_players.json").read_text())
     respx.get("https://api.sleeper.app/v1/players/nfl").mock(
         return_value=httpx.Response(200, json=payload)
@@ -146,6 +148,40 @@ def test_ffb_ids_pull_writes_a_reference_snapshot(cfg, con, client, limiter, fix
     assert row[3] > 0
 
 
+def test_ffb_ids_pull_skips_null_source_player_id_rows(cfg, con, client, limiter, fixtures_dir, monkeypatch):
+    """A real upstream row with a blank mfl_id/yahoo_id must not crash the whole
+    ffb_ids pull. Unlike nflverse.to_records, ffb_ids.to_records does not filter
+    null source_player_id rows -- two or more of them would format to the
+    identical placeholder uid `unresolved:ffb_ids:None` and hit the
+    (player_uid, source, as_of) primary key as a duplicate. The fixture is
+    clean, so this scenario has to be constructed by hand (see the review
+    report). Fail-closed: the pipeline must skip such rows and report the
+    skip count, not crash the source or invent an id."""
+    raw = pl.read_csv(fixtures_dir / "ffb_player_ids.csv", infer_schema_length=0)
+    # Inject two rows with a null id in the column ffb_ids.to_records actually
+    # uses (yahoo_id, since this fixture has no mfl_id column) -- two, not
+    # one, so the pre-fix behavior (both collapsing to the same placeholder
+    # uid) is what would raise ConstraintException.
+    bad_rows = raw.head(2).with_columns(pl.lit(None, dtype=pl.Utf8).alias("yahoo_id"))
+    raw_with_nulls = pl.concat([bad_rows, raw.tail(-2)])
+    monkeypatch.setattr("ffdraft.data.sources.ffb_ids.fetch", lambda: raw_with_nulls)
+
+    results = pipeline.pull_all(
+        cfg, con, client=client, season=2026, limiter=limiter, sources=["ffb_ids"]
+    )
+
+    # The source completes rather than crashing.
+    assert results[0].error is None
+    assert results[0].skipped_null_id == 2
+
+    loaded = con.execute(
+        "SELECT count(*) FROM player_attributes WHERE source = 'ffb_ids'"
+    ).fetchone()[0]
+    # Snapshot row_count still reflects every fetched row (Parquet is truth,
+    # unfiltered); player_attributes reflects only the loadable ones.
+    assert loaded == results[0].row_count - 2
+
+
 @respx.mock
 def test_espn_pull_uses_pro_teams_lookup(cfg, con, client, limiter, fixtures_dir):
     """espn.to_records requires the pro_teams lookup as a second, required arg
@@ -167,10 +203,20 @@ def test_espn_pull_uses_pro_teams_lookup(cfg, con, client, limiter, fixtures_dir
     )
 
     assert results[0].error is None
-    row = con.execute(
-        "SELECT team_abbr FROM player_attributes WHERE source = 'espn'"
+    # Must check a non-DST player specifically. DST rows fill team_abbr from
+    # ffdraft.identity.dst.lookup_dst(name), bypassing pro_teams entirely --
+    # of the 202 fixture rows, 32 are DSTs, so `any(...)` over the whole table
+    # passes even with an empty pro_teams lookup (verified by mutation: see
+    # unit-1 fix report). Skill-position players have no such fallback, so a
+    # non-blank team_abbr on one of them is proof the lookup was actually used.
+    skill_rows = con.execute(
+        "SELECT team_abbr FROM player_attributes"
+        " WHERE source = 'espn' AND position != 'DST'"
     ).fetchall()
-    assert any(v for (v,) in row), "every espn row got a blank team_abbr -- pro_teams lookup was not wired"
+    assert skill_rows, "no non-DST espn rows were loaded -- fixture or query is wrong"
+    assert all(v for (v,) in skill_rows), (
+        "a non-DST espn row got a blank team_abbr -- pro_teams lookup was not wired"
+    )
 
 
 @respx.mock

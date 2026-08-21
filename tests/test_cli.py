@@ -144,6 +144,12 @@ def test_players_pull_does_not_crash_without_credentials(monkeypatch):
     # test_players_pull_reports_a_per_source_summary for the mocked,
     # fully-successful path. nflverse/ffb_ids have no HTTP call to intercept
     # (per the brief) so they're monkeypatched to raise instead.
+    # FANTASYPROS_API_KEY must be explicitly unset: this test relies on
+    # fantasypros failing for lack of a key (it is not mocked at all), and a
+    # real .env or ambient shell value would make Config pick it up and send
+    # a live request -- see finding 2 in the unit-1 review report.
+    monkeypatch.delenv("FANTASYPROS_API_KEY", raising=False)
+
     def _boom():
         raise RuntimeError("no network in tests")
 
@@ -220,7 +226,12 @@ def test_players_pull_missing_fantasypros_key_is_reported_not_crashed(monkeypatc
     # FANTASYPROS_API_KEY deliberately left unset -- the other four sources
     # still succeed, so the run correctly still exits non-zero overall (one
     # of five sources failed); what matters here is that it is a clean,
-    # readable report rather than a crash.
+    # readable report rather than a crash. Must be delenv'd explicitly: a real
+    # .env or ambient shell value would make Config pick it up, and this test
+    # would silently perform a real HTTP pull against the live FantasyPros API
+    # instead of exercising the missing-key path -- see finding 2 in the
+    # unit-1 review report.
+    monkeypatch.delenv("FANTASYPROS_API_KEY", raising=False)
     result = runner.invoke(app, ["players", "pull"])
 
     assert result.exception is None or isinstance(result.exception, SystemExit)

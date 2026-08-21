@@ -43,6 +43,13 @@ class PullResult:
     row_count: int
     snapshot_id: str | None
     error: str | None = None
+    #: Rows dropped from player_attributes because source_player_id was null.
+    #: See _load_player_attributes' docstring for why this is fail-closed
+    #: (skip + report) rather than fail-crash or invent-an-id. Surfaced here,
+    #: not just logged, so the CLI summary and callers can see it -- a source
+    #: silently losing rows is exactly the kind of thing a summary exists to
+    #: catch.
+    skipped_null_id: int = 0
 
 
 #: Prefix for the placeholder we write into player_attributes.player_uid at pull
@@ -60,8 +67,11 @@ def _placeholder_uid(source: str, source_player_id: str) -> str:
 
 def _load_player_attributes(
     con: duckdb.DuckDBPyConnection, source: str, as_of, df
-) -> None:
+) -> int:
     """Upsert `df` into player_attributes for (source, as_of).
+
+    Returns the number of rows skipped for a null source_player_id (see
+    below) so the caller can surface it on PullResult.
 
     player_uid is not knowable at pull time -- resolving a source's native ids
     to a permanent player_uid is Unit 2's job (`ffdraft identity resolve`),
@@ -77,6 +87,20 @@ def _load_player_attributes(
     that can never collide with a real registry uid, so it is unambiguous
     which rows are "not yet resolved" versus "resolved to nothing."
 
+    A null source_player_id must be skipped, not loaded. Two reasons this is
+    fail-closed rather than a shortcut: (1) `_placeholder_uid` would format
+    every such row as the identical `unresolved:{source}:None`, and a second
+    one in the same batch collides on the primary key and raises
+    ConstraintException -- crashing the *entire* source's pull over one bad
+    upstream row, which is worse than dropping that one row. (2) even if only
+    one such row existed, "unresolved:{source}:None" is not a real,
+    traceable source_player_id -- it would be indistinguishable from a
+    genuine id that happened to be the string "None". Only nflverse's adapter
+    happens to pre-filter nulls (ffdraft/data/sources/nflverse.py); the other
+    adapters do not, so this guard has to live here, once, rather than be
+    duplicated (or missed) per adapter. Skipped rows are counted and returned
+    so the caller can report them instead of the pull silently losing data.
+
     Re-running a pull for the same (source, as_of) must not violate the
     primary key `(player_uid, source, as_of)` -- we delete-then-insert scoped
     to this exact (source, as_of) rather than relying on ON CONFLICT, so a
@@ -86,6 +110,9 @@ def _load_player_attributes(
     con.execute(
         "DELETE FROM player_attributes WHERE source = ? AND as_of = ?", [source, as_of]
     )
+    rows = list(df.iter_rows(named=True))
+    good = [r for r in rows if r["source_player_id"] is not None]
+    skipped = len(rows) - len(good)
     con.executemany(
         "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
         " status, bye_week) VALUES (?, ?, ?, ?, ?, NULL, NULL)",
@@ -94,9 +121,10 @@ def _load_player_attributes(
                 _placeholder_uid(source, row["source_player_id"]),
                 source, as_of, row["position"], row["team_abbr"],
             ]
-            for row in df.iter_rows(named=True)
+            for row in good
         ],
     )
+    return skipped
 
 
 def _pull_one(
@@ -145,8 +173,8 @@ def _pull_one(
         raise ValueError(f"unknown source: {source!r}")
 
     meta = snapshot.write_snapshot(cfg, con, source, entity, df, retention_class="reference")
-    _load_player_attributes(con, source, meta.pulled_at, df)
-    return PullResult(source, entity, meta.row_count, meta.snapshot_id)
+    skipped = _load_player_attributes(con, source, meta.pulled_at, df)
+    return PullResult(source, entity, meta.row_count, meta.snapshot_id, skipped_null_id=skipped)
 
 
 def pull_all(
