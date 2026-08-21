@@ -49,9 +49,11 @@ _ENTITY = {
 #: (pipeline.coverage, Unit 3) needs draft-relevance, which needs the ADP
 #: frame (fantasypros.rankings_to_adp), and that frame previously had no
 #: snapshot at all: pull_all only ever wrote players_to_records. A separate
-#: entity name, not a second row under "players", keeps _newest_snapshot_paths
-#: (which is keyed by source alone) from ever being asked to pick between two
-#: different frame shapes for the same source.
+#: entity name, not a second row under "players", is what lets
+#: _newest_snapshot_paths (entity-scoped per source via _ENTITY -- see its
+#: docstring) tell the two frames apart at all; callers still MUST pass the
+#: right entity per source, since two rows sharing a source and differing
+#: only by entity remain genuinely ambiguous to any lookup keyed on source alone.
 _ADP_ENTITY = "adp"
 
 
@@ -318,30 +320,69 @@ def _newest_snapshot_path(con: duckdb.DuckDBPyConnection, source: str, entity: s
     "newest" even refers to, so coverage's ADP lookup needs its own,
     entity-scoped query rather than reusing that helper.
     """
+    # `pulled_at DESC` alone has no deterministic tiebreak: two snapshots can
+    # share an exact pulled_at (write_snapshot's stamp has one-second
+    # resolution, and fantasypros writes its "players" and "adp" snapshots
+    # back-to-back within one _pull_one call), and DuckDB's plan can then
+    # return either row depending on physical/insertion order -- arbitrary,
+    # and observed to differ by insertion order alone (confirmed against
+    # duckdb 1.5.5). snapshot_id is a str(uuid.uuid4()) per write_snapshot,
+    # so ordering by it second makes "newest" a well-defined, reproducible
+    # choice on a tie instead of "whichever the query planner felt like" --
+    # it does not encode recency itself, only breaks the tie deterministically.
     row = con.execute(
         "SELECT path FROM snapshot_log WHERE source = ? AND entity = ? AND status = 'ok'"
-        " ORDER BY pulled_at DESC LIMIT 1",
+        " ORDER BY pulled_at DESC, snapshot_id DESC LIMIT 1",
         [source, entity],
     ).fetchone()
     return row[0] if row else None
 
 
-def _newest_snapshot_paths(con: duckdb.DuckDBPyConnection) -> dict[str, str]:
-    """{source: path} for the most recent 'ok' snapshot per source, by pulled_at.
+def _newest_snapshot_paths(
+    con: duckdb.DuckDBPyConnection, entity_by_source: dict[str, str]
+) -> dict[str, str]:
+    """{source: path} for the most recent 'ok' snapshot of entity_by_source[source], per source.
+
+    MUST be entity-scoped, not source-scoped: fantasypros writes TWO entities
+    under the same source ("players" and "adp"; see pull_all's _ADP_ENTITY).
+    An earlier version of this helper partitioned `row_number() OVER
+    (PARTITION BY source ORDER BY pulled_at DESC)` by source ALONE, which
+    collapsed those two rows into one slot and returned whichever one the
+    window function's (undefined, on a pulled_at tie) internal tiebreak
+    preferred -- observed in practice to follow insertion order, so write
+    order or a same-second pull could silently hand resolve_all the ADP
+    frame's path under the key "fantasypros". rz.resolve_source then reads
+    `row["source_player_id"]` unconditionally for every universe source and
+    raises KeyError, since the ADP frame's id column is `fantasypros_id` --
+    see ffdraft/identity/resolve.py:171. Callers (resolve_all) must always
+    pass _ENTITY, the map of the correct UNIVERSE entity per source, so this
+    can never be asked to pick between two different frame shapes.
 
     Deliberately keyed off snapshot_log.pulled_at, never the snapshot directory
     name -- directory names carry a uuid suffix (`{stamp}-{snapshot_id[:8]}`)
     that is not safe to sort or glob for recency (two snapshots can share a
     stamp; see the brief). DuckDB's window function picks the true newest row
-    per source in one query rather than requiring a second round-trip per
-    source.
+    per (source, entity) in one query rather than requiring a second
+    round-trip per source. `snapshot_id DESC` is the same deterministic
+    tiebreak as _newest_snapshot_path above -- see that docstring.
     """
+    if not entity_by_source:
+        return {}
+    pairs = list(entity_by_source.items())
+    values_sql = ", ".join("(?, ?)" for _ in pairs)
+    params: list[str] = [v for pair in pairs for v in pair]
     rows = con.execute(
         "SELECT source, path FROM ("
-        "  SELECT source, path, pulled_at,"
-        "         row_number() OVER (PARTITION BY source ORDER BY pulled_at DESC) AS rn"
-        "  FROM snapshot_log WHERE status = 'ok'"
-        ") WHERE rn = 1"
+        "  SELECT s.source, s.path, s.pulled_at, s.snapshot_id,"
+        "         row_number() OVER ("
+        "           PARTITION BY s.source ORDER BY s.pulled_at DESC, s.snapshot_id DESC"
+        "         ) AS rn"
+        "  FROM snapshot_log s"
+        f"  JOIN (VALUES {values_sql}) AS wanted(source, entity)"
+        "    ON s.source = wanted.source AND s.entity = wanted.entity"
+        "  WHERE s.status = 'ok'"
+        ") WHERE rn = 1",
+        params,
     ).fetchall()
     return {source: path for source, path in rows}
 
@@ -500,7 +541,11 @@ def resolve_all(
     seed_dst_entries(reg, now=now)
     reg.save(cfg)
 
-    newest = _newest_snapshot_paths(con)
+    # Always ask for the UNIVERSE entity per source (_ENTITY), never a bare
+    # per-source lookup -- fantasypros also has an "adp" snapshot under the
+    # same source, and resolve_all must never be handed that frame. See
+    # _newest_snapshot_paths' docstring for the full history of this bug.
+    newest = _newest_snapshot_paths(con, _ENTITY)
     if not newest:
         # Nothing pulled yet. Exiting cleanly here (rather than resolving
         # against an empty set and reporting a hollow 0%) is deliberate: a 0%

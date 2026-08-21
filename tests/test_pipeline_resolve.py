@@ -70,6 +70,83 @@ def test_resolve_all_reads_the_newer_of_two_sleeper_snapshots(cfg, con):
     assert spids == {"2"}
 
 
+def _fantasypros_adp_df(fantasypros_ids: list[str]) -> pl.DataFrame:
+    """Build a frame shaped like the REAL fantasypros ADP entity -- the one
+    fantasypros.rankings_to_adp actually produces (see ADP_COLUMNS): keyed by
+    `fantasypros_id`, with no `source_player_id` column at all. This is the
+    exact shape that crashes rz.resolve_source with `KeyError:
+    'source_player_id'` if it is ever handed to resolve_all as if it were the
+    "players" universe frame -- see fantasypros.py:171 (resolve_source reads
+    row["source_player_id"] unconditionally for every universe source)."""
+    from ffdraft.data.sources.fantasypros import ADP_COLUMNS
+
+    rows = [
+        {
+            "fantasypros_id": fid, "display_name": f"Player {fid}", "merge_name": f"player{fid}",
+            "position": "QB", "team_abbr": "BUF", "adp": 1.0, "ecr": 1.0, "tier": 1.0,
+        }
+        for fid in fantasypros_ids
+    ]
+    schema = {c: (pl.Float64 if c in {"adp", "ecr", "tier"} else pl.Utf8) for c in ADP_COLUMNS}
+    return pl.DataFrame(rows, schema=schema).select(ADP_COLUMNS)
+
+
+def test_resolve_all_picks_the_fantasypros_players_entity_not_adp_on_a_pulled_at_tie(cfg, con):
+    """Regression for the bug introduced alongside _ADP_ENTITY (see pipeline.py's
+    _newest_snapshot_paths docstring): fantasypros writes TWO entities under
+    the same source, "players" and "adp". _newest_snapshot_paths partitions
+    `row_number() OVER (PARTITION BY source ...)` by source ALONE, so it
+    collapses those two entities into one {source: path} slot and returns
+    whichever snapshot the window function's arbitrary tiebreak (or write
+    order) happens to prefer.
+
+    This test pins the worst case: an EXACT pulled_at tie (the realistic
+    scenario -- write_snapshot's stamp has one-second resolution and both
+    fantasypros snapshots are written inside a single _pull_one call, so they
+    routinely share a pulled_at) with the ADP snapshot written LAST, which is
+    the ordering most likely to make a naive "last row wins" tiebreak pick it.
+
+    Before the fix: resolve_all's source-keyed lookup can return the ADP
+    frame's path for "fantasypros", and rz.resolve_source raises
+    `KeyError: 'source_player_id'` (the ADP frame only has `fantasypros_id`)
+    when it iterates that frame's rows. After the fix: resolve_all must
+    always resolve the "players" frame for fantasypros regardless of write
+    order or a pulled_at tie, so this must complete and log exactly the
+    players-frame record.
+    """
+    tie = datetime(2026, 8, 19, 12, 0, tzinfo=timezone.utc)
+
+    players_df = _sleeper_df([_row("1", "Josh Allen")])
+    adp_df = _fantasypros_adp_df(["999"])
+
+    # ADP snapshot written FIRST, players snapshot LAST, both stamped with
+    # the SAME pulled_at -- reproduced directly against duckdb 1.5.5: on an
+    # exact pulled_at tie, the buggy `row_number() OVER (PARTITION BY source
+    # ORDER BY pulled_at DESC)` (with no secondary sort key) breaks the tie
+    # by *insertion* order, most-recently-inserted row first -- i.e. it is
+    # NOT "first pull wins" or "players entity wins", it is whichever
+    # snapshot happened to be written last. This ordering (adp last) is the
+    # one that makes the buggy lookup return the ADP path for "fantasypros".
+    snapshot.write_snapshot(
+        cfg, con, "fantasypros", "adp", adp_df, retention_class="reference", now=tie,
+    )
+    snapshot.write_snapshot(
+        cfg, con, "fantasypros", "players", players_df, retention_class="reference", now=tie,
+    )
+
+    # Must not raise KeyError: 'source_player_id'.
+    summary = pipeline.resolve_all(cfg, con, run_id="run-1")
+
+    assert summary.ran is True
+    spids = {
+        r[0] for r in con.execute(
+            "SELECT source_player_id FROM resolution_log WHERE source = 'fantasypros'"
+        ).fetchall()
+    }
+    # The players frame's record ("1"), never the ADP frame's fantasypros_id ("999").
+    assert spids == {"1"}
+
+
 def test_decisions_land_in_resolution_log_with_a_shared_run_id(cfg, con):
     df = _sleeper_df([_row("1", "Josh Allen"), _row("2", "Nobody Real")])
     snapshot.write_snapshot(cfg, con, "sleeper", "players", df, retention_class="reference")
