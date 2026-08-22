@@ -7,12 +7,14 @@ reason. Nothing here currently breaks a test or an exit criterion.
 Items are grouped by what unblocks them, because most are waiting on a thing rather than on
 a decision.
 
-**As of 2026-08-21: Phase 0 tasks 1–11, 16 and 17 are complete and reviewed; `players pull`,
+**As of 2026-08-22: Phase 0 tasks 1–11, 16 and 17 are complete and reviewed; `players pull`,
 `identity resolve`, and the ≥98% coverage measurement (`pipeline.coverage`, wired into both
-`ffdraft doctor` and `ffdraft identity review`) are all fully wired (§2.2, §3.1, §3.2); 299
-tests pass. Two things remain: Tasks 12–15, blocked on Yahoo (§1), and a representative
-coverage measurement (§2.3) — the ≥98% criterion is now *measurable* but is still
-*unmeasured*, because the committed unit fixtures have almost no cross-source overlap.**
+`ffdraft doctor` and `ffdraft identity review`) are all fully wired (§2.2, §3.1, §3.2). The
+full hygiene/correctness backlog (§4.2, §4.3, §5.1–§5.5, and the §2.2 carry-over —
+`_apply_resolved_uids` fetchone→fetchall) is now closed; 323 tests pass. Two things remain:
+Tasks 12–15, blocked on Yahoo (§1), and a representative coverage measurement (§2.3) — the
+≥98% criterion is now *measurable* but is still *unmeasured*, because the committed unit
+fixtures have almost no cross-source overlap.**
 
 **Status key:** `blocked` (waiting on an external gate) · `open` (actionable now) ·
 `accepted` (a trade-off we chose and are not planning to change)
