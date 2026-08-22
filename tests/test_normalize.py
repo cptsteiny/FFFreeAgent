@@ -42,6 +42,7 @@ def test_normalize_position(raw, expected):
         ("LA", "LAR"), ("LAR", "LAR"),
         ("ARZ", "ARI"), ("ARI", "ARI"),
         ("kc", "KC"),
+        ("STL", "LAR"),
     ],
 )
 def test_normalize_team(raw, expected):
