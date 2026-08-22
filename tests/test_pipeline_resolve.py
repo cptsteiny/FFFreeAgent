@@ -519,15 +519,18 @@ def test_end_to_end_cli_identity_resolve_against_fixtures(monkeypatch, cfg, tmp_
         respx.get("https://api.sleeper.app/v1/players/nfl").mock(
             return_value=httpx.Response(200, json=sleeper_payload)
         )
+        from ffdraft.data.sources import espn
+
         espn_players = json.loads((fixtures_dir / "espn_players.json").read_text())
         espn_teams = json.loads((fixtures_dir / "espn_pro_teams.json").read_text())
         respx.get(
             "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/players"
         ).mock(return_value=httpx.Response(200, json=espn_players))
-        respx.get("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026").mock(
-            return_value=httpx.Response(200, json={"settings": {"proTeams": [
-                {"id": int(k), "abbrev": v} for k, v in espn_teams.items()
-            ]}})
+        respx.get(espn.PRO_TEAMS_URL).mock(
+            return_value=httpx.Response(200, json={"sports": [{"leagues": [{"teams": [
+                {"team": {"id": k, "abbreviation": v}}
+                for k, v in espn_teams.items() if k != "0"
+            ]}]}]})
         )
         fp_players = json.loads((fixtures_dir / "fp_players.json").read_text())
         respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(

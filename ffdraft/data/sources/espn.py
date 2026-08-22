@@ -26,7 +26,23 @@ from ffdraft.identity.dst import lookup_dst
 from ffdraft.identity.normalize import merge_name, normalize_position
 
 BASE = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons"
-PRO_TEAMS_URL = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{season}"
+
+#: The `lm-api-reads` fantasy endpoint (season-scoped, `?view=proTeams`) stopped
+#: returning a `settings` key -- live, for both 2025 and 2026, it returns a bare
+#: season object and the old parse silently produced {}. This ESPN "site API"
+#: endpoint is not season-scoped but returns the full 32-team list reliably; the
+#: derived id->abbreviation map is byte-identical to the historical fixture.
+PRO_TEAMS_URL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/teams"
+
+#: ESPN's free-agent sentinel. Not a real team, so the site API doesn't carry
+#: it -- added explicitly to keep the lookup's shape unchanged from the old
+#: fixture (proTeamId 0 shows up on live ESPN player rows).
+_FREE_AGENT_ENTRY = {"0": "FA"}
+
+#: 32 real NFL teams is the natural floor for a usable lookup. Anything short
+#: of that means the payload is degraded (wrong shape, partial response, etc.)
+#: and must not be handed to callers as if it were complete.
+_MIN_PRO_TEAMS = 32
 
 #: ESPN defaultPositionId -> our canonical positions, verified against real names.
 _POSITION_BY_ID = {1: "QB", 2: "RB", 3: "WR", 4: "TE", 5: "K", 16: "DST"}
@@ -44,16 +60,45 @@ def fetch(client: httpx.Client, season: int) -> list[dict]:
 
 
 def fetch_pro_teams(client: httpx.Client, season: int) -> dict[str, str]:
-    """Fetch the {proTeamId: abbreviation} lookup used to resolve team_abbr."""
-    resp = client.get(
-        PRO_TEAMS_URL.format(season=season),
-        params={"view": "proTeams"},
-        timeout=60.0,
-    )
+    """Fetch the {proTeamId: abbreviation} lookup used to resolve team_abbr.
+
+    `season` is accepted (and passed positionally by `pipeline._pull_source`)
+    to document intent even though this endpoint is not season-scoped.
+
+    Raises ValueError if fewer than `_MIN_PRO_TEAMS` real teams come back --
+    a degraded lookup must not be handed to callers silently. This is what
+    would have caught the `lm-api-reads` regression that motivated this
+    endpoint change: that endpoint started returning a bare season object
+    with no `settings` key, and the old parse quietly returned {}.
+    """
+    resp = client.get(PRO_TEAMS_URL, timeout=60.0)
     resp.raise_for_status()
     data = resp.json()
-    teams = data.get("settings", {}).get("proTeams", []) if isinstance(data, dict) else []
-    return {str(t["id"]): t["abbrev"] for t in teams if "id" in t and "abbrev" in t}
+
+    teams = []
+    if isinstance(data, dict):
+        sports = data.get("sports") or []
+        if sports and isinstance(sports[0], dict):
+            leagues = sports[0].get("leagues") or []
+            if leagues and isinstance(leagues[0], dict):
+                teams = leagues[0].get("teams") or []
+
+    pro_teams = {
+        str(t["team"]["id"]): t["team"]["abbreviation"]
+        for t in teams
+        if isinstance(t, dict) and isinstance(t.get("team"), dict)
+        and "id" in t["team"] and "abbreviation" in t["team"]
+    }
+
+    if len(pro_teams) < _MIN_PRO_TEAMS:
+        raise ValueError(
+            f"ESPN pro teams lookup only recovered {len(pro_teams)} team(s) "
+            f"(need at least {_MIN_PRO_TEAMS}) from {PRO_TEAMS_URL} -- "
+            "refusing to return a degraded lookup."
+        )
+
+    pro_teams.update(_FREE_AGENT_ENTRY)
+    return pro_teams
 
 
 def _entries(payload) -> list[dict]:

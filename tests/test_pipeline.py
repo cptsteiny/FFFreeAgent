@@ -187,15 +187,18 @@ def test_espn_pull_uses_pro_teams_lookup(cfg, con, client, limiter, fixtures_dir
     """espn.to_records requires the pro_teams lookup as a second, required arg
     (brief note: an empty mapping silently yields blank team_abbr with no
     error) -- pull_all must fetch it and pass it through."""
+    from ffdraft.data.sources import espn
+
     players_payload = json.loads((fixtures_dir / "espn_players.json").read_text())
     teams_payload = json.loads((fixtures_dir / "espn_pro_teams.json").read_text())
     respx.get("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026/players").mock(
         return_value=httpx.Response(200, json=players_payload)
     )
-    respx.get("https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/2026").mock(
-        return_value=httpx.Response(200, json={"settings": {"proTeams": [
-            {"id": int(k), "abbrev": v} for k, v in teams_payload.items()
-        ]}})
+    respx.get(espn.PRO_TEAMS_URL).mock(
+        return_value=httpx.Response(200, json={"sports": [{"leagues": [{"teams": [
+            {"team": {"id": k, "abbreviation": v}}
+            for k, v in teams_payload.items() if k != "0"
+        ]}]}]})
     )
 
     results = pipeline.pull_all(

@@ -1,7 +1,9 @@
 import json
 
+import httpx
 import polars as pl
 import pytest
+import respx
 
 from ffdraft.data.sources import espn, nflverse, sleeper
 
@@ -178,3 +180,76 @@ def test_sleeper_dst_resolves_without_full_name_or_team():
     assert row["team_abbr"] == "HOU"
     assert row["position"] == "DST"
     assert "Texans" in row["display_name"]
+
+
+def test_fetch_pro_teams_parses_real_site_api_shape(fixtures_dir):
+    """The live site API nests teams under sports[0].leagues[0].teams as
+    {"team": {"id", "abbreviation", ...}} -- not the old settings.proTeams shape.
+
+    The captured fixture is a trimmed real response (see task-1a report for
+    provenance); the derived mapping must equal the committed
+    espn_pro_teams.json fixture exactly, including the "0": "FA" sentinel that
+    the site API itself does not provide.
+    """
+    payload = json.loads((fixtures_dir / "espn_site_teams.json").read_text())
+    expected = json.loads((fixtures_dir / "espn_pro_teams.json").read_text())
+
+    with respx.mock:
+        respx.get(espn.PRO_TEAMS_URL).mock(return_value=httpx.Response(200, json=payload))
+        with httpx.Client() as client:
+            out = espn.fetch_pro_teams(client, 2026)
+
+    assert out == expected
+
+
+def test_fetch_pro_teams_raises_on_the_broken_settings_shape():
+    """Regression test: this is the literal live 2026 response shape that caused
+    the bug. The old endpoint returns a bare season object -- no `settings` key
+    at all -- so the old parse silently produced {}. It must now raise instead
+    of returning an unusably small (empty) lookup.
+    """
+    broken_payload = {
+        "abbrev": "ffl",
+        "active": True,
+        "currentScoringPeriod": {"id": 1},
+        "display": "Fantasy Football",
+        "displayOrder": 1,
+        "endDate": "2027-01-01T08:00Z",
+        "gameId": 1,
+        "id": 2026,
+        "name": "Football",
+        "startDate": "2026-08-01T08:00Z",
+    }
+
+    with respx.mock:
+        respx.get(espn.PRO_TEAMS_URL).mock(return_value=httpx.Response(200, json=broken_payload))
+        with httpx.Client() as client:
+            with pytest.raises(ValueError):
+                espn.fetch_pro_teams(client, 2026)
+
+
+def test_fetch_pro_teams_raises_on_a_short_lookup():
+    """A well-formed payload that only carries a handful of teams (e.g. an ESPN
+    partial response) must raise rather than returning a partial dict that would
+    silently corrupt team_abbr resolution downstream.
+    """
+    short_payload = {
+        "sports": [
+            {
+                "leagues": [
+                    {
+                        "teams": [
+                            {"team": {"id": "22", "abbreviation": "ARI"}},
+                            {"team": {"id": "1", "abbreviation": "ATL"}},
+                        ]
+                    }
+                ]
+            }
+        ]
+    }
+
+    with respx.mock:
+        respx.get(espn.PRO_TEAMS_URL).mock(return_value=httpx.Response(200, json=short_payload))
+        with httpx.Client() as client:
+            with pytest.raises(ValueError):
+                espn.fetch_pro_teams(client, 2026)

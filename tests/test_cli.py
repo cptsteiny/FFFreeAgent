@@ -304,17 +304,18 @@ def _mock_all_sources(monkeypatch):
         return_value=httpx.Response(200, json=sleeper_payload)
     )
 
+    from ffdraft.data.sources import espn
+
     espn_players = json.loads((FIXTURES_DIR / "espn_players.json").read_text())
     espn_teams = json.loads((FIXTURES_DIR / "espn_pro_teams.json").read_text())
     respx.get(
         f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{_SEASON}/players"
     ).mock(return_value=httpx.Response(200, json=espn_players))
-    respx.get(
-        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{_SEASON}"
-    ).mock(
-        return_value=httpx.Response(200, json={"settings": {"proTeams": [
-            {"id": int(k), "abbrev": v} for k, v in espn_teams.items()
-        ]}})
+    respx.get(espn.PRO_TEAMS_URL).mock(
+        return_value=httpx.Response(200, json={"sports": [{"leagues": [{"teams": [
+            {"team": {"id": k, "abbreviation": v}}
+            for k, v in espn_teams.items() if k != "0"
+        ]}]}]})
     )
 
     fp_players = json.loads((FIXTURES_DIR / "fp_players.json").read_text())
@@ -639,17 +640,18 @@ def test_players_pull_summary_survives_a_year_boundary(monkeypatch):
     respx.get("https://api.sleeper.app/v1/players/nfl").mock(
         return_value=httpx.Response(200, json=sleeper_payload)
     )
+    from ffdraft.data.sources import espn
+
     espn_players = json.loads((FIXTURES_DIR / "espn_players.json").read_text())
     espn_teams = json.loads((FIXTURES_DIR / "espn_pro_teams.json").read_text())
     respx.get(
         f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{frozen_year}/players"
     ).mock(return_value=httpx.Response(200, json=espn_players))
-    respx.get(
-        f"https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{frozen_year}"
-    ).mock(
-        return_value=httpx.Response(200, json={"settings": {"proTeams": [
-            {"id": int(k), "abbrev": v} for k, v in espn_teams.items()
-        ]}})
+    respx.get(espn.PRO_TEAMS_URL).mock(
+        return_value=httpx.Response(200, json={"sports": [{"leagues": [{"teams": [
+            {"team": {"id": k, "abbreviation": v}}
+            for k, v in espn_teams.items() if k != "0"
+        ]}]}]})
     )
     fp_players = json.loads((FIXTURES_DIR / "fp_players.json").read_text())
     respx.get("https://api.fantasypros.com/public/v2/json/nfl/players").mock(
