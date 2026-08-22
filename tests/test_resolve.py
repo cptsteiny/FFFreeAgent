@@ -3,6 +3,7 @@ from datetime import date
 
 import polars as pl
 import pytest
+from rapidfuzz import fuzz
 
 from ffdraft.data.sources import espn as espn_source
 from ffdraft.data.sources import sleeper as sleeper_source
@@ -537,6 +538,71 @@ def test_fuzzy_below_min_score_stays_unresolved_not_ambiguous(cfg):
     d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
     assert d.outcome == "unresolved"
     assert d.chosen_uid is None
+
+
+# ---------------------------------------------------------------------------
+# Task 8: resolution_log.confidence must be comparable across outcomes. The
+# resolved branch used to cap its logged confidence at 0.85 while ambiguous
+# and unresolved logged the raw score, so a well-above-threshold accepted
+# match could read as lower-scoring than a rejected one. Confidence must
+# always reflect the real (uncapped) fuzzy score.
+# ---------------------------------------------------------------------------
+
+
+def test_resolved_fuzzy_logs_its_true_score_not_the_old_cap(cfg):
+    """A fuzzy acceptance scoring well above 88 must log its real score, not 0.85."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN",
+                     birthdate=date(1997, 6, 30))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1997-06-30",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "fuzzy"
+    true_score = fuzz.token_sort_ratio("alexandermatisson", "alexandermattison") / 100.0
+    assert d.confidence == pytest.approx(true_score)
+    assert d.confidence != 0.85
+
+
+def test_resolved_fuzzy_confidence_is_not_lower_than_an_escalated_one(cfg):
+    """The accepted/rejected inversion this task fixes: an accepted fuzzy match's
+    confidence must never read lower than an escalated fuzzy match's confidence."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN",
+                     birthdate=date(1997, 6, 30))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
+
+    accepted_recs = _records([{
+        "source_player_id": "1", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1997-06-30",
+    }])
+    accepted = resolve.resolve_source(
+        r, accepted_recs, source="espn", overrides={}, aliases={}
+    )[0]
+    assert accepted.outcome == "resolved"
+
+    # Same name pair, but a birthdate conflict escalates it to ambiguous instead --
+    # same underlying fuzzy score, opposite outcome.
+    escalated_recs = _records([{
+        "source_player_id": "2", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1985-01-01",
+    }])
+    escalated = resolve.resolve_source(
+        r, escalated_recs, source="espn", overrides={}, aliases={}
+    )[0]
+    assert escalated.outcome == "ambiguous"
+
+    assert accepted.confidence >= escalated.confidence
 
 
 def test_every_input_record_produces_exactly_one_decision(reg, cfg):

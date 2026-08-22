@@ -8,7 +8,17 @@ from dataclasses import dataclass
 from ffdraft.identity.resolve import FUZZY_MIN_MARGIN, FUZZY_MIN_SCORE, Decision
 
 #: Resolved fuzzy matches below this confidence are surfaced for audit.
-LOW_CONFIDENCE_THRESHOLD = 0.80
+#:
+#: A fuzzy decision only reaches "resolved" once best_score >= FUZZY_MIN_SCORE
+#: (88.0), so confidence (best_score / 100.0, uncapped -- see resolve.py Tier 5)
+#: is always in [0.88, 1.00] here. 0.80 made this branch unreachable. 0.90 is
+#: the midpoint of that reachable band and matches METHOD_CONFIDENCE["exact"],
+#: so it reads as "a fuzzy match trusted less than an exact one." Measured
+#: against the 2026-08-21 live run's 15 accepted fuzzy merges (min 88.00,
+#: median 90.91, max 96.00), this flags 6/15 -- the bottom ~40%, all correct
+#: nickname-expansion merges, which is exactly the population this tier exists
+#: to surface for a human to eyeball.
+LOW_CONFIDENCE_THRESHOLD = 0.90
 
 _SEVERITY_ORDER = {"blocking": 0, "ambiguous": 1, "low_confidence": 2, "informational": 3}
 

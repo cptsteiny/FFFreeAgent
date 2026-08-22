@@ -322,7 +322,7 @@ def resolve_source(
                 and source_birthdate == registry_birthdate
             ):
                 decisions.append(Decision(source, spid, name, best_uid, "fuzzy",
-                                          min(best_score / 100.0, 0.85),
+                                          best_score / 100.0,
                                           runner_uid, runner_score, "resolved"))
             else:
                 decisions.append(Decision(source, spid, name, None, "fuzzy",

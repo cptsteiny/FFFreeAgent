@@ -1,8 +1,19 @@
 import csv
 import io
+from datetime import date
 
+import polars as pl
+
+from ffdraft.identity import resolve
+from ffdraft.identity.registry import Registry
 from ffdraft.identity.resolve import Decision, load_overrides, load_overrides
-from ffdraft.identity.review import build_review, render_review
+from ffdraft.identity.review import LOW_CONFIDENCE_THRESHOLD, build_review, render_review
+
+_COLS = ["source_player_id", "display_name", "merge_name", "position", "team_abbr", "birthdate"]
+
+
+def _records(rows: list[dict]) -> pl.DataFrame:
+    return pl.DataFrame(rows, schema={c: pl.Utf8 for c in _COLS})
 
 
 def _d(**kw):
@@ -79,12 +90,16 @@ def test_ambiguous_decision_shows_candidate_uids():
 
 
 def test_resolved_fuzzy_below_threshold_is_low_confidence():
-    items = build_review([_d(outcome="resolved", chosen_uid="p00001", confidence=0.79)])
+    items = build_review(
+        [_d(outcome="resolved", chosen_uid="p00001", confidence=LOW_CONFIDENCE_THRESHOLD - 0.01)]
+    )
     assert items[0].severity == "low_confidence"
 
 
 def test_resolved_fuzzy_at_threshold_is_not_low_confidence():
-    items = build_review([_d(outcome="resolved", chosen_uid="p00001", confidence=0.80)])
+    items = build_review(
+        [_d(outcome="resolved", chosen_uid="p00001", confidence=LOW_CONFIDENCE_THRESHOLD)]
+    )
     assert items == []
 
 
@@ -190,3 +205,64 @@ def test_ambiguous_without_a_recorded_candidate_does_not_print_none():
     """An ambiguous decision carrying no runner_up must not render the word None."""
     item = build_review([_d(outcome="ambiguous", method="exact", runner_up_uid=None)])[0]
     assert "None" not in item.reason
+
+
+# ---------------------------------------------------------------------------
+# Task 8: low_confidence must be reachable from the real resolver, not just
+# from hand-built Decision objects. The hand-built tests above legitimately
+# cover the classifier's own branching logic, but they were also why this
+# branch went dead unnoticed -- nothing connected the resolver's real
+# confidence output to build_review's threshold. These go through
+# resolve_source end to end.
+# ---------------------------------------------------------------------------
+
+
+def test_low_confidence_tier_is_reachable_from_the_real_resolver(cfg):
+    """A real fuzzy acceptance scoring between 0.88 and 0.90 must come back from
+    build_review as low_confidence -- driven through resolve_source, not a
+    hand-built Decision."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Matthew Hatchette",
+                     merge_name="matthewhatchette", position="WR", team_abbr="MIN",
+                     birthdate=date(1970, 1, 1))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="WR", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Matt Hatchette",
+        "merge_name": "matthatchette", "position": "WR", "team_abbr": "MIN",
+        "birthdate": "1970-01-01",
+    }])
+    decisions = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})
+    d = decisions[0]
+    assert d.outcome == "resolved"
+    assert d.method == "fuzzy"
+    assert 0.88 <= d.confidence < 0.90, f"fixture drifted off the intended band: {d.confidence}"
+
+    items = build_review(decisions)
+    assert len(items) == 1
+    assert items[0].severity == "low_confidence"
+
+
+def test_high_scoring_fuzzy_acceptance_is_not_flagged_low_confidence(cfg):
+    """A real fuzzy acceptance scoring above 0.90 must NOT appear on the review
+    list as low_confidence -- driven through resolve_source, not a hand-built
+    Decision."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN",
+                     birthdate=date(1997, 6, 30))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1997-06-30",
+    }])
+    decisions = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})
+    d = decisions[0]
+    assert d.outcome == "resolved"
+    assert d.method == "fuzzy"
+    assert d.confidence >= 0.90, f"fixture drifted off the intended band: {d.confidence}"
+
+    items = build_review(decisions)
+    assert items == []
