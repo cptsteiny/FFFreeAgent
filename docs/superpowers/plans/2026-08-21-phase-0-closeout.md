@@ -32,15 +32,21 @@ Nothing here needs a Yahoo credential. Nothing here expires: all four sources ar
 
 ## 2. Current state — verified, not remembered
 
-| Exit criterion | Status | Blocker |
-|---|---|---|
-| 1 Auth works | ✗ | Yahoo |
-| 2 League rules | ✗ | Yahoo |
-| 3 Coverage ≥98% | ⚠️ measurable, unmeasured | **this plan** |
-| 4 Remainder visible | ✓ 137 blocking, paste-ready lines | — |
-| 5 `doctor` exit 0 | ⚠️ exits 1, correctly, because 3 fails | **this plan** |
-| 6 Reproducible | ✓ byte-identical registry on re-run | — |
-| 7 Terms captured | ✗ `docs/reference/` absent | Yahoo |
+> **OUTCOME (2026-08-21/22).** The table below is the state *at the time this plan was
+> written*. Results after execution are in the right-hand column. Criteria 3, 4, 5 and 6
+> are closed on real numbers; 1, 2 and 7 remain Yahoo-blocked and were not attempted.
+> The headline result: **98.77% (322/326), `doctor` exits 0** — and the run that produced
+> it also exposed a fuzzy false-merge defect, since fixed. See §9.
+
+| Exit criterion | Status when planned | Blocker | **Result** |
+|---|---|---|---|
+| 1 Auth works | ✗ | Yahoo | unchanged — not attempted |
+| 2 League rules | ✗ | Yahoo | unchanged — not attempted |
+| 3 Coverage ≥98% | ⚠️ measurable, unmeasured | **this plan** | ✓ **98.77% (322/326), 4 blocking** |
+| 4 Remainder visible | ✓ 137 blocking, paste-ready lines | — | ✓ 4 blocking on live data |
+| 5 `doctor` exit 0 | ⚠️ exits 1, correctly, because 3 fails | **this plan** | ✓ **exits 0** |
+| 6 Reproducible | ✓ byte-identical registry on re-run | — | ✓ re-verified at 60× fixture scale |
+| 7 Terms captured | ✗ `docs/reference/` absent | Yahoo | unchanged — not attempted |
 
 Verified facts that shape the tasks below:
 
@@ -293,3 +299,73 @@ Task 7 (docs) — last
 5. All 8 open hygiene items closed.
 6. Documentation matching reality.
 7. Yahoo work untouched and still cleanly slot-in-able.
+
+---
+
+## 9. Outcome (executed 2026-08-21/22)
+
+All eight items in §8 are met. 299 → **323 tests passing.**
+
+### The number
+
+**98.77% (322/326 draft-relevant, 4 blocking). `ffdraft doctor` exits 0.**
+
+Reproduced identically across three independent runs — two throwaway scratch roots and
+one real repo root. Not obtained by loosening anything: `FUZZY_MIN_SCORE` and
+`FUZZY_MIN_MARGIN` were never touched, and the one change that altered resolution made it
+*stricter*. The 4 misses are genuinely absent players, not threshold misses (three carry
+`adp=0` / `ecr>420`, swept into the pool only by the K/DST rule).
+
+This supersedes the 20.35% fixture figure, which was always a sampling artifact.
+
+### How each uncertainty resolved
+
+- **U1 (season):** 2026 confirmed. ESPN 2,616 players for 2026 vs 2,725 for 2025, 404 for
+  2027; FantasyPros self-reports `season: 2026`, `tier: premium`. Default was right.
+- **U2 (does it clear 98%):** yes, 98.77% — near the top of the predicted ~90–99% band.
+- **U3 (does scale break something):** yes, twice, and both were caught before they could
+  corrupt the committed registry. See below.
+- **U4 (are the thresholds calibrated):** **the thresholds were fine; the tier was not.**
+  This was the plan's most valuable question.
+
+### Three defects the live run exposed
+
+1. **`espn.fetch_pro_teams` returned `{}` silently** (`b4fc7f5`). The fantasy endpoint
+   stopped serving `settings.proTeams`. It did not raise — an ESPN pull would have
+   produced 2,616 players with blank `team_abbr` and reported success, quietly corrupting
+   the measurement. Repointed at the site API with a fail-closed `_MIN_PRO_TEAMS` guard.
+   Found by Task 1's probe, before any data was pulled — the cheapest possible catch.
+2. **Two duplicate upstream rows killed an entire source** (`fb4f458`). `ffb_ids`
+   publishes two `player_id`s twice; both formatted the identical placeholder uid and the
+   primary key rejected all 3,297 rows. Now skipped and counted, matching the existing
+   null-id policy. Task 2 also confirmed `pull_all`'s per-source failure isolation holds
+   live: the other four sources completed normally while this one failed.
+3. **Fuzzy fired for the first time ever and made 42 false merges** (`5a7e259`) —
+   including `Jordan Faison` → `Jordan Addison`, a draft-relevant starting WR. This is the
+   finding that justified running this plan before Yahoo rather than after. Fixed by
+   requiring a corroborating birthdate before any fuzzy auto-merge; see
+   `docs/superpowers/specs/2026-08-21-evidence-gated-fuzzy-design.md` and DEFERRED.md §2.1.
+   Verified live: fuzzy merges 86 → 15 (all genuine typo fixes), fuzzy-caused bad merges
+   42 → 1 (and that one is correct), **coverage unaffected**.
+
+The §1 premise held exactly as argued: had this run happened after Yahoo, the registry
+would have been maximal and 42 permanent bad merges would have been unrecoverable.
+
+### Checkpoints
+
+- **Checkpoint 1 (season)** — not triggered on the season, but the ESPN defect was
+  escalated here rather than worked around.
+- **Checkpoint 2 (report the number)** — 98.77% reported before acting on it, together
+  with the fuzzy finding that made the number less important than it looked.
+- **Checkpoint 3 (registry promotion)** — **initially NO-GO.** The first run cleared 98%
+  while silently corrupting the registry; promoting it would have been permanent. Go-ahead
+  was given only after the fuzzy fix and a clean re-audit. Registry promoted in `abb03b7`:
+  12,404 entries, 12,405 distinct uids, zero duplicates, one fuzzy merge and it is correct.
+
+### Deviations from the plan as written
+
+- **Task 4** ("only if coverage < 98%") was moot as specified, since coverage cleared the
+  bar. It was repurposed to diagnose the *merge-safety* failure instead — the discriminator
+  evidence-gathering that produced the fuzzy fix.
+- **Three unplanned code changes** were required, all escalated to the user first. The plan
+  anticipated measuring, not repairing; U3 turned out to bite harder than expected.
