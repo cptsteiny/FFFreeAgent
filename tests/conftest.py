@@ -5,6 +5,32 @@ import pytest
 
 from ffdraft.config import Config, load_config
 
+#: The four env-sourced Config fields. Kept in one place so a test can never
+#: control only some of them -- see clean_config_env below.
+_CONFIG_ENV_VARS = (
+    "YAHOO_CLIENT_ID",
+    "YAHOO_CLIENT_SECRET",
+    "YAHOO_LEAGUE_ID",
+    "FANTASYPROS_API_KEY",
+)
+
+
+@pytest.fixture
+def clean_config_env(monkeypatch):
+    """Clear all four Config env vars so an ambient shell value can never leak in.
+
+    A real .env at the repo root holds live credentials (including a real
+    FANTASYPROS_API_KEY), and load_config() calls
+    load_dotenv(root / ".env", override=False) -- so clearing os.environ alone
+    is not enough if a test's root ever resolves to a directory containing a
+    real .env. Clearing the environment here closes that hole for the common
+    case (isolated tmp_path roots); tests that point load_config() at a
+    directory with its own .env must still ensure that file's values are the
+    ones under test, not ambient leakage.
+    """
+    for var in _CONFIG_ENV_VARS:
+        monkeypatch.delenv(var, raising=False)
+
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
