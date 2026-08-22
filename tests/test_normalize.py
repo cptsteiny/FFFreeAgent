@@ -97,3 +97,16 @@ def test_alias_applies_before_matching(cfg):
 def test_alias_passthrough_when_unknown(cfg):
     aliases = nz.load_aliases(cfg)
     assert nz.apply_alias("joshallen", aliases) == "joshallen"
+
+
+def test_load_aliases_missing_file_returns_empty_dict(cfg):
+    """Missing aliases.csv is not an error -- load_aliases returns {}.
+
+    This pins the primary path's own missing-file handling (`if path.exists()`
+    guards the whole read) independently of the now-deleted unreachable
+    fallback branch that used to also check cfg.root / "data" / "registry" --
+    a path that was always identical to cfg.registry_dir, so it could never
+    fire and deleting it must not change this behavior.
+    """
+    (cfg.registry_dir / "aliases.csv").unlink(missing_ok=True)
+    assert nz.load_aliases(cfg) == {}

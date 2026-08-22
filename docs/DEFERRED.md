@@ -77,7 +77,7 @@ None of these is a defect today. Each is a latent trap.
 
 | # | Item | Status |
 |---|---|---|
-| 5.1 | **`load_aliases` has an unreachable fallback branch.** `Config` always derives `registry_dir` to exactly the path the fallback tries, so it can never fire. Dead code. | open |
+| 5.1 | ~~`load_aliases` has an unreachable fallback branch~~ **FIXED.** Verified the premise before deleting: `Config` is a frozen dataclass constructed only inside `load_config()` (confirmed no other construction site in `ffdraft/` or `tests/`), which always sets `registry_dir = root / "data" / "registry"` — byte-identical to the fallback's `cfg.root / "data" / "registry"`. The branch could never fire. Deleted it; added `test_load_aliases_missing_file_returns_empty_dict` to pin the primary path's own missing-file handling so the behavior it depended on stays covered without the dead branch. | fixed |
 | 5.2 | **`teams.csv` lacks `STL`** (pre-2016 Rams), so `STL` passes through unmapped. Irrelevant for 2026 draft players; matters only for historical backtest data in a later phase. | open |
 | 5.3 | **Registry sentinel degradation is inconsistent.** A non-numeric high-water-mark value warns; a blank or missing one silently resets to 0. Both are safe — `__init__` backstops with `max(hwm, _max_entry_seq())` — so no uid can ever be reused. | open |
 | 5.4 | **`Retry-After` clamping is silent to the caller.** The hourly-cap block logs a warning, but a server asking for 86400s and being clamped to 120s logs nothing. Asymmetric observability. | open |

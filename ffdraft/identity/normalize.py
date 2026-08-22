@@ -69,8 +69,6 @@ def normalize_team(s: str, cfg: Config | None = None) -> str:
 def load_aliases(cfg: Config) -> dict[str, str]:
     """Load alias -> canonical merge_name pairs. Missing file is not an error."""
     path = cfg.registry_dir / "aliases.csv"
-    if not path.exists():
-        path = cfg.root / "data" / "registry" / "aliases.csv"
     aliases: dict[str, str] = {}
     if path.exists():
         with path.open(newline="", encoding="utf-8") as fh:
