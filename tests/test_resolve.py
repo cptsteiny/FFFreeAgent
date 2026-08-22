@@ -10,7 +10,7 @@ from ffdraft.identity import resolve
 from ffdraft.identity.normalize import load_aliases
 from ffdraft.identity.registry import Registry, seed_dst_entries
 
-COLS = ["source_player_id", "display_name", "merge_name", "position", "team_abbr"]
+COLS = ["source_player_id", "display_name", "merge_name", "position", "team_abbr", "birthdate"]
 
 
 def _records(rows: list[dict]) -> pl.DataFrame:
@@ -401,17 +401,142 @@ def test_fuzzy_acceptance_records_runner_up_for_audit(cfg):
     """Every automatic fuzzy acceptance must carry its runner-up score so it's auditable."""
     r = Registry.load(cfg)
     r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN",
+                     birthdate=date(1997, 6, 30))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1997-06-30",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "fuzzy"
+    assert d.runner_up_score is not None
+
+
+# ---------------------------------------------------------------------------
+# Evidence-gated fuzzy merging (2026-08-21 design spec). A fuzzy candidate
+# that clears FUZZY_MIN_SCORE and FUZZY_MIN_MARGIN may resolve only if the
+# source birthdate and the registry entry's birthdate are both present and
+# equal. Anything else -- conflict, or a birthdate missing on either side --
+# escalates to "ambiguous". See docs/superpowers/specs/2026-08-21-evidence-
+# gated-fuzzy-design.md sections 2 and 5.
+# ---------------------------------------------------------------------------
+
+
+def test_fuzzy_birthdates_agree_resolves(cfg):
+    """Case 1: source and registry birthdates present and equal -> resolved."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN",
+                     birthdate=date(1997, 6, 30))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1997-06-30",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "resolved"
+    assert d.method == "fuzzy"
+    assert d.chosen_uid is not None
+
+
+def test_fuzzy_birthdates_conflict_escalates_to_ambiguous(cfg):
+    """Case 2: source and registry birthdates present but differ -> ambiguous, not resolved."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN",
+                     birthdate=date(1997, 6, 30))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1985-01-01",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_fuzzy_source_birthdate_absent_escalates_to_ambiguous(cfg):
+    """Case 3: registry has a birthdate but the source row's is absent -> ambiguous."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN",
+                     birthdate=date(1997, 6, 30))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Alexander Matisson",
+        "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": None,
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_fuzzy_registry_birthdate_absent_escalates_to_ambiguous(cfg):
+    """Case 4: source row has a birthdate but the registry entry's is absent -> ambiguous."""
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
                      merge_name="alexandermattison", position="RB", team_abbr="MIN")
     r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
                      merge_name="zebulonfarthington", position="RB", team_abbr="ARI")
     recs = _records([{
         "source_player_id": "1", "display_name": "Alexander Matisson",
         "merge_name": "alexandermatisson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1997-06-30",
     }])
     d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
-    assert d.outcome == "resolved"
-    assert d.method == "fuzzy"
-    assert d.runner_up_score is not None
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_fuzzy_jordan_faison_jordan_addison_regression(cfg):
+    """Case 5 (regression, named for the real merge that motivated this design):
+    high name similarity, registry entry HAS a birthdate, source row does NOT.
+    Must escalate to ambiguous rather than merging two different real people.
+    """
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Jordan Addison",
+                     merge_name="jordanaddison", position="WR", team_abbr="MIN",
+                     birthdate=date(2001, 12, 30))
+    r.get_or_assign(kind="PLAYER", display_name="Zebulon Farthington",
+                     merge_name="zebulonfarthington", position="WR", team_abbr="ARI")
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Jordan Faison",
+        "merge_name": "jordanfaison", "position": "WR", "team_abbr": "MIN",
+        "birthdate": None,
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_fuzzy_below_min_score_stays_unresolved_not_ambiguous(cfg):
+    """Case 6: the evidence gate runs strictly after the existing threshold checks.
+    A candidate that never clears FUZZY_MIN_SCORE must still report 'unresolved',
+    even with matching birthdates available -- the new rule must not swallow the
+    existing unresolved/ambiguous distinction.
+    """
+    r = Registry.load(cfg)
+    r.get_or_assign(kind="PLAYER", display_name="Alexander Mattison",
+                     merge_name="alexandermattison", position="RB", team_abbr="MIN",
+                     birthdate=date(1997, 6, 30))
+    recs = _records([{
+        "source_player_id": "1", "display_name": "Completely Different Person",
+        "merge_name": "completelydifferentperson", "position": "RB", "team_abbr": "MIN",
+        "birthdate": "1997-06-30",
+    }])
+    d = resolve.resolve_source(r, recs, source="espn", overrides={}, aliases={})[0]
+    assert d.outcome == "unresolved"
+    assert d.chosen_uid is None
 
 
 def test_every_input_record_produces_exactly_one_decision(reg, cfg):

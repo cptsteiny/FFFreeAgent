@@ -19,6 +19,29 @@ FUZZY_MIN_SCORE = 88.0
 #: ...and beat the runner-up by this margin, or it escalates as ambiguous.
 FUZZY_MIN_MARGIN = 5.0
 
+#: Sentinel strings that mean "no birthdate", not a literal date, when a source
+#: emits its null as text rather than an actual null. Compared case-insensitively.
+_ABSENT_BIRTHDATE_TOKENS = {"", "none", "null"}
+
+
+def _normalized_birthdate(value: object) -> str | None:
+    """Reduce a source or registry birthdate to a comparable 'YYYY-MM-DD' string.
+
+    The two sides arrive in different shapes: the registry's `RegistryEntry.birthdate`
+    is a `datetime.date | None`, while a source row's `birthdate` (a polars string
+    column, part of SEED_COLUMNS) may be `None`, `""`, the literal text "none"/"null",
+    or a full timestamp string. This exists so Tier 5's evidence gate (see
+    docs/superpowers/specs/2026-08-21-evidence-gated-fuzzy-design.md sec 2) compares
+    both sides the same way instead of duplicating this normalization at each call site.
+    Returns None when the value should be treated as absent.
+    """
+    if value is None:
+        return None
+    text = str(value).strip()
+    if text.lower() in _ABSENT_BIRTHDATE_TOKENS:
+        return None
+    return text[:10]
+
 METHOD_CONFIDENCE: dict[str, float] = {
     "manual": 1.00,
     "seed_dynastyprocess": 0.99,
@@ -283,9 +306,28 @@ def resolve_source(
             decisions.append(Decision(source, spid, name, None, "fuzzy", best_score / 100.0,
                                       runner_uid, runner_score, "ambiguous"))
         else:
-            decisions.append(Decision(source, spid, name, best_uid, "fuzzy",
-                                      min(best_score / 100.0, 0.85),
-                                      runner_uid, runner_score, "resolved"))
+            # Evidence gate (2026-08-21 design spec sec 2): a name match alone is not
+            # sufficient evidence that two records are the same person -- it must be
+            # corroborated by a birthdate that is present and equal on both sides.
+            # Fails closed: any conflict, or an absence on either side, escalates
+            # rather than merging. Strictly additive -- can only move resolved ->
+            # ambiguous, never the reverse, and never touches the unresolved case above.
+            source_birthdate = _normalized_birthdate(row.get("birthdate"))
+            registry_birthdate = _normalized_birthdate(
+                reg.by_uid[best_uid].birthdate if best_uid else None
+            )
+            if (
+                source_birthdate is not None
+                and registry_birthdate is not None
+                and source_birthdate == registry_birthdate
+            ):
+                decisions.append(Decision(source, spid, name, best_uid, "fuzzy",
+                                          min(best_score / 100.0, 0.85),
+                                          runner_uid, runner_score, "resolved"))
+            else:
+                decisions.append(Decision(source, spid, name, None, "fuzzy",
+                                          best_score / 100.0,
+                                          runner_uid, runner_score, "ambiguous"))
 
     return decisions
 
