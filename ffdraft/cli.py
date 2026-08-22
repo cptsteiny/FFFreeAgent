@@ -47,7 +47,20 @@ _NOT_BUILT_MSG = (
 
 
 def _ctx():
-    cfg = load_config()
+    try:
+        cfg = load_config()
+    except PermissionError as exc:
+        # load_config() calls data_dir.mkdir() before this function's own
+        # try/except starts, so an unwritable parent directory (ACL deny-write,
+        # read-only filesystem) otherwise dumps a raw traceback from every
+        # command, doctor included -- the opposite of a preflight. Every other
+        # DB-open failure below is already reported readably; match that shape.
+        typer.echo(f"Cannot create the data directory ({exc.filename or 'data/'}):")
+        typer.echo(f"  {type(exc).__name__}: {exc}")
+        typer.echo(
+            "Check that the parent directory is writable, then re-run."
+        )
+        raise typer.Exit(1) from exc
     try:
         con = db.connect(cfg)
     except duckdb.IOException as exc:

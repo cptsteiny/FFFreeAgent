@@ -609,6 +609,30 @@ def test_doctor_treats_an_expired_token_as_blocking(monkeypatch, tmp_path):
     assert "token expired" in result.stdout
 
 
+def test_an_unwritable_data_dir_fails_readably(monkeypatch, tmp_path):
+    """load_config()'s data_dir.mkdir() runs before _ctx()'s try/except even
+    starts, so a PermissionError there (unwritable parent directory, ACL
+    deny-write) otherwise dumps a raw traceback from every command, doctor
+    included -- unlike every other DB-open failure (corrupt file, directory
+    in the file's place, file locked), which is already reported readably.
+    """
+    monkeypatch.chdir(tmp_path)
+
+    real_mkdir = Path.mkdir
+
+    def boom(self, *args, **kwargs):
+        if self.name == "data":
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_mkdir(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", boom)
+
+    result = runner.invoke(app, ["doctor"])
+    assert result.exit_code == 1
+    assert not isinstance(result.exception, PermissionError)
+    assert "Permission" in result.stdout or "permission" in result.stdout
+
+
 def test_a_schema_bug_is_not_reported_as_a_corrupt_file(monkeypatch, tmp_path):
     """A bug in our own DDL must not tell the operator to delete a healthy DB.
 
