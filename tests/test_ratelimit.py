@@ -314,6 +314,34 @@ def test_retry_after_above_ceiling_is_clamped():
 
 
 @respx.mock
+def test_retry_after_clamp_emits_observable_warning(caplog):
+    """A server asking for far more than MAX_RETRY_AFTER must not clamp
+    silently -- the hourly-cap path already warns when IT clamps
+    (test_hourly_cap_wait_emits_observable_warning); this is the same
+    observability for the Retry-After path."""
+    calls = {"n": 0}
+
+    def responder(request):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "86400"})
+        return httpx.Response(200, json={})
+
+    respx.get("https://example.test/loudretry").mock(side_effect=responder)
+    lim = ratelimit.RateLimiter(1000, 1000, 10_000, sleep=lambda s: None)
+
+    with httpx.Client() as client:
+        with caplog.at_level(logging.WARNING, logger="ffdraft.data.ratelimit"):
+            resp = ratelimit.request_with_backoff(
+                client, "GET", "https://example.test/loudretry",
+                limiter=lim, sleep=lambda s: None,
+            )
+
+    assert resp.status_code == 200
+    assert any("retry-after" in rec.message.lower() for rec in caplog.records)
+
+
+@respx.mock
 def test_bad_hostname_connect_error_fails_fast():
     """A DNS/connection failure to a typo'd host is a config error, not throttling --
     it must NOT burn through max_retries with escalating sleeps."""

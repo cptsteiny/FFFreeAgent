@@ -178,6 +178,13 @@ def _parse_retry_after(raw: str | None) -> float | None:
         return None
     if seconds < 0:
         seconds = 0.0
+    if seconds > MAX_RETRY_AFTER:
+        logger.warning(
+            "Server-requested Retry-After (%.1fs) exceeds the %.1fs ceiling;"
+            " clamping.",
+            seconds,
+            MAX_RETRY_AFTER,
+        )
     return min(seconds, MAX_RETRY_AFTER)
 
 
