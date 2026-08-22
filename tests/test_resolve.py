@@ -346,6 +346,12 @@ def test_seed_source_internal_id_collision_escalates_end_to_end_to_ambiguous(cfg
     )[0]
     assert d.outcome == "ambiguous"
     assert d.chosen_uid is None
+    # The CAUSE must survive into the decision, not be flattened to "seed_conflict".
+    # The review list shows `method` to whoever is deciding what to do, and the two
+    # conflict causes need different responses: "seed_conflict" means two seeds
+    # disagreed (pick the right one), while "seed_id_collision" means one seed's own
+    # crosswalk is wrong (no choice between candidates is safe).
+    assert d.method == "seed_id_collision"
 
 
 def test_seed_source_same_player_two_rows_same_native_id_is_not_a_collision(cfg):

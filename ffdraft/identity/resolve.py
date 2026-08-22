@@ -304,8 +304,14 @@ def resolve_source(
         seed_match = seed_index.get((source, spid)) if seed_index else None
         if seed_match is not None:
             if seed_match.conflict:
-                # Equal-confidence seeds disagreed on this native id -- fail closed.
-                decisions.append(Decision(source, spid, name, None, "seed_conflict",
+                # Fail closed. Carry SeedMatch.method through rather than hardcoding
+                # "seed_conflict": the two conflict causes need different human
+                # responses, and the review list shows `method` to whoever is
+                # deciding. "seed_conflict" means two seeds disagreed -- pick the
+                # right one. "seed_id_collision" means one seed's own data claims
+                # this native id for two different players -- the upstream crosswalk
+                # is wrong and no choice between candidates is safe.
+                decisions.append(Decision(source, spid, name, None, seed_match.method,
                                           seed_match.confidence,
                                           seed_match.conflicting_uids[0]
                                           if seed_match.conflicting_uids else None,
