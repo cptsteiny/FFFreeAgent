@@ -1,21 +1,11 @@
 """DuckDB connection and idempotent schema. The DB is a cache; Parquet is truth."""
 from __future__ import annotations
 
+import re
+
 import duckdb
 
 from ffdraft.config import Config
-
-TABLES: tuple[str, ...] = (
-    "player_registry",
-    "player_xref",
-    "player_attributes",
-    "league_settings",
-    "scoring_rules",
-    "roster_slots",
-    "snapshot_log",
-    "resolution_log",
-    "api_call_log",
-)
 
 SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS player_registry (
@@ -76,6 +66,18 @@ CREATE TABLE IF NOT EXISTS api_call_log (
   status_code INTEGER, latency_ms INTEGER, error_kind VARCHAR, retry_count INTEGER
 );
 """
+
+
+def tables_from_schema(schema_sql: str) -> tuple[str, ...]:
+    """Extract table names from `CREATE TABLE IF NOT EXISTS <name>` statements,
+    in the order they appear. The single source of truth for table names is
+    SCHEMA_SQL itself; nothing should hand-maintain a parallel list that could
+    drift from it."""
+    return tuple(re.findall(r"CREATE TABLE IF NOT EXISTS (\w+)", schema_sql))
+
+
+#: Derived from SCHEMA_SQL so the two can never disagree by construction.
+TABLES: tuple[str, ...] = tables_from_schema(SCHEMA_SQL)
 
 
 def connect(cfg: Config) -> duckdb.DuckDBPyConnection:
