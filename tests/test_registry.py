@@ -348,3 +348,53 @@ def test_cfg_fixture_does_not_inherit_the_repo_player_registry(cfg):
     """
     assert not (cfg.registry_dir / "player_registry.csv").exists()
     assert Registry.load(cfg).entries == []
+
+
+def test_blank_sidecar_warns_same_as_corrupt(cfg):
+    """A blank/missing high-water mark must degrade OBSERVABLY, the same way
+    a non-numeric one does -- not silently reset to 0. The backstop
+    (max(hwm, _max_entry_seq())) already makes both cases safe; this is
+    about an operator being able to SEE that the sidecar was empty rather
+    than the load silently proceeding as if nothing was ever there.
+    """
+    hwm_path = cfg.registry_dir / ".player_registry_next_uid"
+    hwm_path.write_text("", encoding="utf-8")
+
+    with pytest.warns(UserWarning):
+        reg = Registry.load(cfg)
+
+    uid = reg.get_or_assign(kind="PLAYER", display_name="Someone New", gsis_id="12345")
+    assert uid.startswith("p")
+
+
+def test_blank_sentinel_value_warns_same_as_corrupt(cfg):
+    """Same consistency requirement as test_blank_sidecar_warns_same_as_corrupt,
+    but for the sentinel row's own high-water-mark column (display_name) being
+    blank rather than missing/non-numeric."""
+    reg = Registry.load(cfg)
+    reg.get_or_assign(kind="PLAYER", display_name="A", gsis_id="1")
+    reg.save(cfg)
+
+    path = cfg.registry_dir / "player_registry.csv"
+    text = path.read_text(encoding="utf-8")
+    lines = text.splitlines(keepends=True)
+    header = lines[0]
+    cols = header.strip().split(",")
+    hwm_col = cols.index("display_name")
+    blanked = []
+    for line in lines:
+        if line.startswith("p00000,"):
+            fields_ = line.rstrip("\n").split(",")
+            fields_[hwm_col] = ""
+            blanked.append(",".join(fields_) + "\n")
+        else:
+            blanked.append(line)
+    path.write_text("".join(blanked), encoding="utf-8")
+
+    with pytest.warns(UserWarning):
+        reg2 = Registry.load(cfg)
+
+    uid = reg2.get_or_assign(kind="PLAYER", display_name="New Guy", gsis_id="99")
+    existing_uids = {e.player_uid for e in reg2.entries if e.player_uid != uid}
+    assert uid not in existing_uids
+    assert uid == "p00002"

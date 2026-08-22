@@ -122,6 +122,16 @@ class Registry:
                         stacklevel=2,
                     )
                     sidecar_hwm = 0
+            else:
+                # File exists but is blank -- degrade the same way a
+                # non-numeric value does. Safe either way (the __init__
+                # backstop of max(hwm, _max_entry_seq()) still applies); this
+                # is purely so the blank case is as observable as corruption.
+                warnings.warn(
+                    f"Ignoring blank {NEXT_UID_FILENAME} sidecar; falling back to the"
+                    " CSV-derived max uid.",
+                    stacklevel=2,
+                )
 
         if not path.exists():
             return cls([], high_water_mark=sidecar_hwm)
@@ -143,6 +153,16 @@ class Registry:
                                 stacklevel=2,
                             )
                             sentinel_hwm = 0
+                    else:
+                        # Row is present but its high-water-mark column is
+                        # blank -- degrade the same way a non-numeric value
+                        # does. Safe either way (the __init__ backstop still
+                        # applies); this is purely for observability.
+                        warnings.warn(
+                            f"Ignoring blank {SENTINEL_UID} sentinel row (high-water mark"
+                            " column is empty); falling back to the CSV-derived max uid.",
+                            stacklevel=2,
+                        )
                     continue
                 entries.append(
                     RegistryEntry(
