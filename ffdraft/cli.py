@@ -212,6 +212,13 @@ def players_pull() -> None:
                 # quietly dropping rows shows up in the summary a human reads,
                 # not just in a return value nobody looks at.
                 line += f" ({r.skipped_null_id} skipped: null source_player_id)"
+            if r.skipped_duplicate_id:
+                # Same fail-closed policy, different upstream cause -- see
+                # PullResult.skipped_duplicate_id. Worded distinctly from the
+                # null-id case above (and appended as its own parenthetical,
+                # not merged into it) so the two are never conflated when
+                # both are non-zero on the same line.
+                line += f" ({r.skipped_duplicate_id} skipped: duplicate source_player_id)"
             typer.echo(line)
             if r.adp_error:
                 # FantasyPros only: the players snapshot above succeeded, but

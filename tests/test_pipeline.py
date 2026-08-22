@@ -115,6 +115,81 @@ def test_load_player_attributes_same_as_of_does_not_violate_primary_key(cfg, con
     assert count == 1
 
 
+def test_load_player_attributes_skips_duplicate_source_player_id_rows(cfg, con):
+    """Two rows sharing one source_player_id format the identical placeholder
+    uid (`unresolved:{source}:{source_player_id}`) and collide on the
+    (player_uid, source, as_of) primary key -- exactly the ConstraintException
+    seen in the live pull (see the task brief). The duplicate must be skipped
+    and counted, not allowed to crash the whole source, same policy as a null
+    source_player_id."""
+    as_of = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    df = pl.DataFrame(
+        {
+            "source_player_id": ["1", "1", "2"],
+            "position": ["QB", "RB", "WR"],
+            **{c: [None, None, None] for c in SEED_COLUMNS if c not in
+               ("source_player_id", "position")},
+        }
+    )
+
+    result = pipeline._load_player_attributes(con, "sleeper", as_of, df)
+    skipped_null, skipped_dup = result.null_id, result.duplicate_id
+
+    assert skipped_null == 0
+    assert skipped_dup == 1
+
+    loaded = con.execute(
+        "SELECT count(*) FROM player_attributes WHERE source = 'sleeper' AND as_of = ?",
+        [as_of],
+    ).fetchone()[0]
+    assert loaded == 2  # "1" (first occurrence only) and "2"
+
+
+def test_load_player_attributes_first_wins_on_duplicate_source_player_id(cfg, con):
+    """Dedup direction must be deliberate: the FIRST occurrence of a repeated
+    source_player_id is the one that survives, not the last. Distinguish the
+    two duplicate rows by position so we can tell which one was actually
+    persisted."""
+    as_of = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    df = pl.DataFrame(
+        {
+            "source_player_id": ["1", "1"],
+            "position": ["QB", "RB"],  # first row is QB, duplicate row is RB
+            **{c: [None, None] for c in SEED_COLUMNS if c not in
+               ("source_player_id", "position")},
+        }
+    )
+
+    pipeline._load_player_attributes(con, "sleeper", as_of, df)
+
+    position = con.execute(
+        "SELECT position FROM player_attributes WHERE source = 'sleeper' AND as_of = ?",
+        [as_of],
+    ).fetchone()[0]
+    assert position == "QB"  # the first occurrence, not the later duplicate
+
+
+def test_load_player_attributes_null_and_duplicate_counts_do_not_contaminate(cfg, con):
+    """A source carrying both a null source_player_id AND a duplicate
+    source_player_id must report each in its own counter, with the correct
+    count for each -- not merged into one number."""
+    as_of = datetime(2026, 8, 21, 12, 0, tzinfo=timezone.utc)
+    df = pl.DataFrame(
+        {
+            "source_player_id": ["1", "1", None, "2"],
+            "position": ["QB", "RB", "TE", "WR"],
+            **{c: [None, None, None, None] for c in SEED_COLUMNS if c not in
+               ("source_player_id", "position")},
+        }
+    )
+
+    result = pipeline._load_player_attributes(con, "sleeper", as_of, df)
+    skipped_null, skipped_dup = result.null_id, result.duplicate_id
+
+    assert skipped_null == 1
+    assert skipped_dup == 1
+
+
 def test_nflverse_pull_writes_a_reference_snapshot(cfg, con, client, limiter, fixtures_dir, monkeypatch):
     """nflverse.fetch_playerids() takes no args/client and imports nflreadpy
     internally -- there is no HTTP call to intercept, so we monkeypatch the
@@ -180,6 +255,45 @@ def test_ffb_ids_pull_skips_null_source_player_id_rows(cfg, con, client, limiter
     # Snapshot row_count still reflects every fetched row (Parquet is truth,
     # unfiltered); player_attributes reflects only the loadable ones.
     assert loaded == results[0].row_count - 2
+
+
+def test_ffb_ids_pull_skips_duplicate_source_player_id_rows(cfg, con, client, limiter, fixtures_dir, monkeypatch):
+    """Reproduces the live full-universe crash (task-2a brief): the real
+    upstream ffb_ids CSV publishes two rows sharing one source_player_id
+    ("Josh Johnson" and "Chase Cota" each appear twice with the same id but
+    different sleeper_id). Both format to the identical placeholder uid
+    `unresolved:ffb_ids:{id}` and hit the (player_uid, source, as_of) primary
+    key as a duplicate -- a live pull observed this raising
+    duckdb.ConstraintException and failing the ENTIRE ffb_ids source over two
+    bad upstream rows out of 3,297. Fail-closed: skip the duplicate, count
+    it, and let the rest of the source load."""
+    raw = pl.read_csv(fixtures_dir / "ffb_player_ids.csv", infer_schema_length=0)
+    # Duplicate the first row's yahoo_id (the id column this fixture resolves
+    # to, since it has no mfl_id column) onto the second row, so two DISTINCT
+    # upstream rows collide on source_player_id -- exactly the ffb_ids
+    # upstream shape described in the brief.
+    dup_id = raw[0, "yahoo_id"]
+    raw_with_dupe = raw.with_columns(
+        pl.when(pl.int_range(pl.len()) == 1)
+        .then(pl.lit(dup_id))
+        .otherwise(pl.col("yahoo_id"))
+        .alias("yahoo_id")
+    )
+    monkeypatch.setattr("ffdraft.data.sources.ffb_ids.fetch", lambda: raw_with_dupe)
+
+    results = pipeline.pull_all(
+        cfg, con, client=client, season=2026, limiter=limiter, sources=["ffb_ids"]
+    )
+
+    # The source completes rather than raising ConstraintException.
+    assert results[0].error is None
+    assert results[0].skipped_duplicate_id == 1
+    assert results[0].skipped_null_id == 0
+
+    loaded = con.execute(
+        "SELECT count(*) FROM player_attributes WHERE source = 'ffb_ids'"
+    ).fetchone()[0]
+    assert loaded == results[0].row_count - 1
 
 
 @respx.mock

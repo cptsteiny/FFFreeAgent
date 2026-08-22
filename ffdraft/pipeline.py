@@ -71,6 +71,16 @@ class PullResult:
     #: silently losing rows is exactly the kind of thing a summary exists to
     #: catch.
     skipped_null_id: int = 0
+    #: Rows dropped from player_attributes because source_player_id repeated
+    #: an EARLIER row's source_player_id (first occurrence wins -- see
+    #: _load_player_attributes' docstring). Same fail-closed policy as
+    #: skipped_null_id and, deliberately, a SEPARATE counter rather than
+    #: folded into it: a null id and a duplicate id are different upstream
+    #: problems (missing data vs. a genuinely repeated row), and a reader of
+    #: the summary needs to tell them apart rather than see one opaque
+    #: number. Added as a defaulted field (same pattern as skipped_null_id)
+    #: so positional construction elsewhere keeps working.
+    skipped_duplicate_id: int = 0
     #: FantasyPros only: set when the players fetch/snapshot succeeded but the
     #: consensus-rankings/ADP fetch or its snapshot failed. Added as a
     #: defaulted field (same pattern as skipped_null_id) so positional
@@ -98,13 +108,28 @@ def _placeholder_uid(source: str, source_player_id: str) -> str:
     return f"{UNRESOLVED_UID_PREFIX}{source}:{source_player_id}"
 
 
+@dataclass(frozen=True)
+class _SkipCounts:
+    """Counts of rows _load_player_attributes dropped, by distinct cause.
+
+    A small named type rather than a bare tuple/int so both call sites (and
+    PullResult, which these feed directly) read the field names instead of
+    positional counts -- see the function's docstring for why null and
+    duplicate ids are never merged into one number.
+    """
+
+    null_id: int = 0
+    duplicate_id: int = 0
+
+
 def _load_player_attributes(
     con: duckdb.DuckDBPyConnection, source: str, as_of, df
-) -> int:
+) -> _SkipCounts:
     """Upsert `df` into player_attributes for (source, as_of).
 
-    Returns the number of rows skipped for a null source_player_id (see
-    below) so the caller can surface it on PullResult.
+    Returns the number of rows skipped for a null source_player_id and,
+    separately, for a duplicate source_player_id (see below) as a
+    _SkipCounts, so the caller can surface both on PullResult.
 
     player_uid is not knowable at pull time -- resolving a source's native ids
     to a permanent player_uid is Unit 2's job (`ffdraft identity resolve`),
@@ -134,6 +159,22 @@ def _load_player_attributes(
     duplicated (or missed) per adapter. Skipped rows are counted and returned
     so the caller can report them instead of the pull silently losing data.
 
+    A duplicate source_player_id -- a second row sharing an EARLIER row's
+    source_player_id -- must be skipped for exactly the same reason: it
+    formats to the identical placeholder uid as the first occurrence, and the
+    second INSERT collides on the same primary key and raises the same
+    ConstraintException. This is real, observed upstream behavior, not a
+    hypothetical: a live full-universe pull hit it against ffb_ids, whose
+    published CSV has two ids each covering two distinct players ("Josh
+    Johnson" and "Chase Cota"). Two bad rows out of thousands must not
+    destroy the whole source, so we keep the FIRST occurrence -- deliberately,
+    not as an accident of dict/list ordering -- and drop every later row that
+    repeats its source_player_id. The null-id and duplicate-id counts are
+    tracked and returned separately (see _SkipCounts): they are different
+    upstream problems -- missing data versus a genuinely repeated row -- and
+    a reader of the summary needs to tell them apart, not see one merged
+    number.
+
     Re-running a pull for the same (source, as_of) must not violate the
     primary key `(player_uid, source, as_of)` -- we delete-then-insert scoped
     to this exact (source, as_of) rather than relying on ON CONFLICT, so a
@@ -145,7 +186,23 @@ def _load_player_attributes(
     )
     rows = list(df.iter_rows(named=True))
     good = [r for r in rows if r["source_player_id"] is not None]
-    skipped = len(rows) - len(good)
+    skipped_null = len(rows) - len(good)
+
+    # First-wins dedup, deliberately: iterate in order and keep only the
+    # first row seen for each source_player_id, via an explicit "seen" set --
+    # not, say, a dict-keyed-by-id collapse, whose "last write wins" would
+    # silently keep the WRONG row. `seen` is populated in the same order
+    # `good` is iterated, so the first occurrence is always the one that
+    # passes the `not in` check.
+    seen: set[str] = set()
+    deduped = []
+    for row in good:
+        if row["source_player_id"] in seen:
+            continue
+        seen.add(row["source_player_id"])
+        deduped.append(row)
+    skipped_duplicate = len(good) - len(deduped)
+
     con.executemany(
         "INSERT INTO player_attributes (player_uid, source, as_of, position, team_abbr,"
         " status, bye_week) VALUES (?, ?, ?, ?, ?, NULL, NULL)",
@@ -154,10 +211,10 @@ def _load_player_attributes(
                 _placeholder_uid(source, row["source_player_id"]),
                 source, as_of, row["position"], row["team_abbr"],
             ]
-            for row in good
+            for row in deduped
         ],
     )
-    return skipped
+    return _SkipCounts(null_id=skipped_null, duplicate_id=skipped_duplicate)
 
 
 def _pull_one(
@@ -240,14 +297,18 @@ def _pull_one(
 
         return PullResult(
             source, entity, meta.row_count, meta.snapshot_id,
-            skipped_null_id=skipped, adp_error=adp_error,
+            skipped_null_id=skipped.null_id, skipped_duplicate_id=skipped.duplicate_id,
+            adp_error=adp_error,
         )
     else:
         raise ValueError(f"unknown source: {source!r}")
 
     meta = snapshot.write_snapshot(cfg, con, source, entity, df, retention_class="reference")
     skipped = _load_player_attributes(con, source, meta.pulled_at, df)
-    return PullResult(source, entity, meta.row_count, meta.snapshot_id, skipped_null_id=skipped)
+    return PullResult(
+        source, entity, meta.row_count, meta.snapshot_id,
+        skipped_null_id=skipped.null_id, skipped_duplicate_id=skipped.duplicate_id,
+    )
 
 
 def pull_all(

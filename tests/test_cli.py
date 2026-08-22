@@ -343,6 +343,31 @@ def test_players_pull_reports_a_per_source_summary(monkeypatch):
         assert source in result.stdout
 
 
+def test_players_pull_summary_shows_both_null_and_duplicate_skips(monkeypatch):
+    """A source carrying both a null-id skip and a duplicate-id skip must show
+    both counts on its summary line, distinguishably worded -- not merged
+    into one number and not silently dropping one of the two. No network
+    needed: pipeline.pull_all is monkeypatched directly so this test exercises
+    only the CLI's rendering of PullResult, the same thing
+    test_players_pull_reports_a_per_source_summary exercises for the
+    all-success path."""
+    def _fake_pull_all(cfg, con, **kwargs):
+        return [
+            pipeline.PullResult(
+                "ffb_ids", "playerids", 3295, "snap-1",
+                skipped_null_id=1, skipped_duplicate_id=2,
+            )
+        ]
+
+    monkeypatch.setattr(pipeline, "pull_all", _fake_pull_all)
+
+    result = runner.invoke(app, ["players", "pull"])
+
+    assert result.exit_code == 0, result.stdout
+    assert "1 skipped: null source_player_id" in result.stdout
+    assert "2 skipped" in result.stdout and "duplicate" in result.stdout.lower()
+
+
 @respx.mock
 def test_players_pull_missing_fantasypros_key_is_reported_not_crashed(monkeypatch):
     _mock_all_sources(monkeypatch)
