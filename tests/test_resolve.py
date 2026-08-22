@@ -280,6 +280,133 @@ def test_seed_agreement_reports_highest_tier_method_no_escalation(cfg):
 
 
 # ---------------------------------------------------------------------------
+# Task 9 -- seed-index integrity guard: one seed source claiming one native id
+# for two players (the live 2026-08-21 defect: nflverse mapped sleeper_id=2295
+# to both mfl 12459 'Fred Williams' and mfl 12571 'Kevin Smith'; only Fred
+# Williams was registered, so the OLD by_mfl-filtered loop never saw a second
+# candidate and silently mapped Kevin Smith's sleeper id to Fred Williams' uid).
+# ---------------------------------------------------------------------------
+
+
+def test_seed_source_internal_id_collision_fails_closed_even_when_one_row_is_unregistered(cfg):
+    """The exact live defect: one seed source, two DIFFERENT mfl_ids sharing one
+    sleeper_id, and only ONE of the two mfl_ids is in the registry. This is what
+    made the bug invisible to the old by_mfl-filtered loop -- the unregistered
+    row (Kevin Smith, mfl 12571) would silently drop out before ever becoming a
+    candidate, leaving only Fred Williams' row, which looks like agreement.
+    The collision is a property of the seed frame itself and must be caught
+    before by_mfl filtering discards the unregistered row.
+    """
+    r = Registry.load(cfg)
+    fred_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Fred Williams", merge_name="fredwilliams",
+        position="WR", team_abbr="DAL", mfl_id="12459",
+    )
+    # Kevin Smith (mfl 12571) is deliberately NOT registered -- that's the point.
+
+    seed = pl.DataFrame({
+        "mfl_id": ["12459", "12571"],
+        "yahoo_id": [None, None],
+        "sleeper_id": ["2295", "2295"],
+        "espn_id": [None, None],
+        "fantasypros_id": [None, None],
+    })
+    index = resolve.build_seed_index(r, {"seed_dynastyprocess": seed})
+
+    entry = index[("sleeper", "2295")]
+    # Must fail closed, not silently return Fred Williams' uid.
+    assert entry.chosen_uid is None
+    assert entry.conflict is True
+    assert entry.chosen_uid != fred_uid
+
+
+def test_seed_source_internal_id_collision_escalates_end_to_end_to_ambiguous(cfg):
+    """Driving resolve_source with a record carrying the colliding native id must
+    escalate to ambiguous, not silently resolve to the surviving row's uid."""
+    r = Registry.load(cfg)
+    r.get_or_assign(
+        kind="PLAYER", display_name="Fred Williams", merge_name="fredwilliams",
+        position="WR", team_abbr="DAL", mfl_id="12459",
+    )
+    seed = pl.DataFrame({
+        "mfl_id": ["12459", "12571"],
+        "yahoo_id": [None, None],
+        "sleeper_id": ["2295", "2295"],
+        "espn_id": [None, None],
+        "fantasypros_id": [None, None],
+    })
+    index = resolve.build_seed_index(r, {"seed_dynastyprocess": seed})
+
+    recs = _records([{
+        "source_player_id": "2295", "display_name": "Kevin Smith",
+        "merge_name": "kevinsmith", "position": "WR", "team_abbr": "",
+    }])
+    d = resolve.resolve_source(
+        r, recs, source="sleeper", overrides={}, aliases={}, seed_index=index
+    )[0]
+    assert d.outcome == "ambiguous"
+    assert d.chosen_uid is None
+
+
+def test_seed_source_same_player_two_rows_same_native_id_is_not_a_collision(cfg):
+    """Two seed rows sharing BOTH mfl_id and native id are the same player
+    (e.g. a duplicate row upstream), not a collision. Must still resolve
+    normally -- guards against over-escalation."""
+    r = Registry.load(cfg)
+    uid = r.get_or_assign(
+        kind="PLAYER", display_name="Dup Player", merge_name="dupplayer",
+        position="WR", team_abbr="DAL", mfl_id="40001",
+    )
+    seed = pl.DataFrame({
+        "mfl_id": ["40001", "40001"],
+        "yahoo_id": [None, None],
+        "sleeper_id": ["5001", "5001"],
+        "espn_id": [None, None],
+        "fantasypros_id": [None, None],
+    })
+    index = resolve.build_seed_index(r, {"seed_dynastyprocess": seed})
+    entry = index[("sleeper", "5001")]
+    assert entry.chosen_uid == uid
+    assert entry.conflict is False
+
+
+def test_seed_source_internal_collision_is_surgical_not_blanket(cfg):
+    """An unrelated, clean native id in the SAME seed frame as a colliding one
+    must still resolve normally -- the guard must be surgical."""
+    r = Registry.load(cfg)
+    fred_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Fred Williams", merge_name="fredwilliams",
+        position="WR", team_abbr="DAL", mfl_id="12459",
+    )
+    clean_uid = r.get_or_assign(
+        kind="PLAYER", display_name="Clean Guy", merge_name="cleanguy",
+        position="RB", team_abbr="SEA", mfl_id="50001",
+    )
+    seed = pl.DataFrame({
+        "mfl_id": ["12459", "12571", "50001"],
+        "yahoo_id": [None, None, None],
+        "sleeper_id": ["2295", "2295", "6001"],
+        "espn_id": [None, None, None],
+        "fantasypros_id": [None, None, None],
+    })
+    index = resolve.build_seed_index(r, {"seed_dynastyprocess": seed})
+
+    colliding = index[("sleeper", "2295")]
+    assert colliding.chosen_uid is None
+    assert colliding.conflict is True
+
+    clean = index[("sleeper", "6001")]
+    assert clean.chosen_uid == clean_uid
+    assert clean.conflict is False
+    assert clean.chosen_uid != fred_uid
+
+
+# Test 5 from the brief (cross-seed disagreement is unchanged) is already covered
+# by test_equal_tier_seed_conflict_escalates_to_ambiguous above -- that code path
+# (equal-confidence seeds disagreeing) is untouched by this fix.
+
+
+# ---------------------------------------------------------------------------
 # Additional fail-closed proof tests beyond the brief's required 11.
 # ---------------------------------------------------------------------------
 

@@ -63,8 +63,13 @@ SEED_ID_COLUMNS = {
 class SeedMatch:
     """One (source, native_id) -> uid mapping produced by build_seed_index.
 
-    `conflict=True` means two equal-confidence seeds disagreed on this native id and the
-    mapping fails closed: chosen_uid is None and the losing candidates are recorded for audit.
+    `conflict=True` means the mapping fails closed: chosen_uid is None and any surfaced
+    candidate uids are recorded for audit, via `conflicting_uids`. Two causes, told apart
+    by `method`:
+    - `method="seed_conflict"`: two equal-confidence seeds disagreed on this native id.
+    - `method="seed_id_collision"`: a single seed source's own data claims this native id
+      for two different players (two different mfl_ids) -- upstream data is ambiguous,
+      not a cross-seed disagreement. See build_seed_index's docstring.
     """
     chosen_uid: str | None
     method: str
@@ -115,6 +120,11 @@ def build_seed_index(
       resolve_source escalates it to "ambiguous" instead of picking one arbitrarily.
     - Two seeds (equal or different confidence) that *agree* on the uid are not a
       conflict; the highest-confidence seed among the agreeing ones is reported.
+    - A native id claimed by two DIFFERENT mfl_ids WITHIN one seed source is upstream data
+      being ambiguous about identity, not a cross-seed disagreement -- see the
+      "Integrity guard (Task 9)" block below for why this needs its own detection pass
+      over the raw seed rows, separate from (and prior to) the candidate accumulation the
+      cross-seed conflict check above relies on.
 
     Seed frames carry mfl_id plus yahoo/sleeper/espn/fantasypros ids. Universe frames do not,
     so this index is how a universe record finds its identity without any matching at all.
@@ -128,6 +138,47 @@ def build_seed_index(
     mfl_id, with no further changes needed on either side.
     """
     by_mfl = {e.mfl_id: e.player_uid for e in reg.entries if e.mfl_id}
+
+    # Integrity guard (Task 9): a native id claimed by two DIFFERENT mfl_ids within
+    # the SAME seed source is upstream-ambiguous data, not a resolvable mapping --
+    # this is what let the live nflverse seed merge two real people onto one uid
+    # (sleeper_id=2295 claimed by both mfl 12459 'Fred Williams' and mfl 12571
+    # 'Kevin Smith'; only Fred Williams was registered).
+    #
+    # This MUST be detected on the raw seed frame, before by_mfl filtering below --
+    # the existing equal-confidence-disagreement guard runs after that filtering and
+    # cannot see this case: an unregistered colliding row (like Kevin Smith's) is
+    # silently dropped by `by_mfl.get(...)` before it ever becomes a candidate,
+    # leaving only the registered row, which looks like unanimous agreement.
+    #
+    # Identity here is per seed ROW, keyed by mfl_id: two rows sharing an mfl_id are
+    # the same player re-asserting the same native id, not a collision. A row whose
+    # mfl_id is null is excluded from collision detection -- it cannot be identified
+    # as a distinct player (there is no key to compare it against), and it already
+    # contributes nothing downstream since `by_mfl.get(None)` is always None.
+    #
+    # Keyed by (seed_name, source, native_id) so this stays strictly per-seed-source:
+    # two DIFFERENT seeds disagreeing is the existing, already-handled conflict case
+    # below and must not be touched by this guard.
+    seed_native_mfls: dict[tuple[str, str, str], set[str]] = {}
+    for seed_name, seed_records in seeds.items():
+        for row in seed_records.iter_rows(named=True):
+            mfl_id = row.get("mfl_id")
+            if not mfl_id:
+                continue
+            for source, column in SEED_ID_COLUMNS.items():
+                native = row.get(column)
+                if native:
+                    seed_native_mfls.setdefault((seed_name, source, str(native)), set()).add(
+                        mfl_id
+                    )
+    # (source, native_id) -> set of seed_names in which that native id is claimed by
+    # 2+ distinct mfl_ids -- i.e. ambiguous within that one seed source.
+    internally_ambiguous: dict[tuple[str, str], set[str]] = {}
+    for (seed_name, source, native), mfl_ids in seed_native_mfls.items():
+        if len(mfl_ids) > 1:
+            internally_ambiguous.setdefault((source, native), set()).add(seed_name)
+
     # (source, native_id) -> list of (confidence, method, uid), one per seed that mapped it.
     candidates: dict[tuple[str, str], list[tuple[float, str, str]]] = {}
 
@@ -144,7 +195,29 @@ def build_seed_index(
                     candidates.setdefault(key, []).append((confidence, seed_name, uid))
 
     index: dict[tuple[str, str], SeedMatch] = {}
+    for key, ambiguous_seed_names in internally_ambiguous.items():
+        # Fail closed immediately: this native id is proven ambiguous by the seed
+        # data itself, regardless of what by_mfl-filtered candidates survived.
+        # conflicting_uids reports whatever registered uids DID surface for it (may
+        # be zero, one, or more -- the collision is upstream-data-level, not a
+        # disagreement between resolved uids), for audit purposes only.
+        entries = candidates.get(key, [])
+        conflicting = tuple(sorted({u for _, _, u in entries}))
+        best_confidence = max(
+            (METHOD_CONFIDENCE[n] for n in ambiguous_seed_names), default=0.0
+        )
+        index[key] = SeedMatch(
+            chosen_uid=None,
+            method="seed_id_collision",
+            confidence=best_confidence,
+            conflict=True,
+            conflicting_uids=conflicting,
+        )
+
     for key, entries in candidates.items():
+        if key in index:
+            # Already failed closed above via the internal-collision guard.
+            continue
         best_confidence = max(c for c, _, _ in entries)
         top = [(c, m, u) for c, m, u in entries if c == best_confidence]
         distinct_uids = {u for _, _, u in top}
