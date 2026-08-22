@@ -310,6 +310,53 @@ def test_ambiguous_decision_with_a_chosen_uid_is_still_excluded(cfg, con):
     assert row[0] == pipeline._placeholder_uid("sleeper", "1")  # untouched
 
 
+def test_apply_resolved_uids_updates_every_matching_as_of_row(cfg, con):
+    """_apply_resolved_uids' placeholder lookup filters on (player_uid, source)
+    only, but the primary key is (player_uid, source, as_of) -- so more than
+    one as_of can legitimately match (e.g. two separate pulls of the same
+    source on different days, both still carrying the placeholder because
+    resolution hadn't run yet). Using fetchone() there silently handles only
+    the first such row and leaves the rest as unresolved placeholders. This
+    is self-healing on the next resolve run, not a stuck state -- but it
+    should still fix every matching row in THIS run, not just one.
+    """
+    reg = Registry.load(cfg)
+    uid = reg.get_or_assign(
+        kind="PLAYER", display_name="Josh Allen", merge_name="joshallen",
+        position="QB", team_abbr="BUF",
+    )
+    reg.save(cfg)
+
+    placeholder = pipeline._placeholder_uid("sleeper", "1")
+    as_of_1 = datetime(2026, 8, 18, tzinfo=timezone.utc)
+    as_of_2 = datetime(2026, 8, 19, tzinfo=timezone.utc)
+    for as_of in (as_of_1, as_of_2):
+        con.execute(
+            "INSERT INTO player_attributes (player_uid, source, as_of, position,"
+            " team_abbr, status, bye_week) VALUES (?, 'sleeper', ?, 'QB', 'BUF', NULL, NULL)",
+            [placeholder, as_of],
+        )
+
+    decision = rz.Decision(
+        source="sleeper", source_player_id="1", source_name="Josh Allen",
+        chosen_uid=uid, method="exact", confidence=1.0,
+        runner_up_uid=None, runner_up_score=None, outcome="resolved",
+    )
+
+    collisions = pipeline._apply_resolved_uids(con, "sleeper", [decision])
+
+    assert collisions == 0
+    rows = con.execute(
+        "SELECT as_of, player_uid FROM player_attributes WHERE source = 'sleeper'"
+        " ORDER BY as_of"
+    ).fetchall()
+    assert [r[1] for r in rows] == [uid, uid]
+    remaining_placeholders = con.execute(
+        "SELECT count(*) FROM player_attributes WHERE player_uid = ?", [placeholder]
+    ).fetchone()[0]
+    assert remaining_placeholders == 0
+
+
 def test_rerun_preserves_first_seen_at_and_advances_last_seen_at(cfg, con):
     reg = Registry.load(cfg)
     uid = reg.get_or_assign(

@@ -603,29 +603,35 @@ def _apply_resolved_uids(
         if d.outcome != "resolved" or d.chosen_uid is None:
             continue
         placeholder = _placeholder_uid(source, d.source_player_id)
-        placeholder_row = con.execute(
+        # More than one as_of can legitimately match this (player_uid, source)
+        # placeholder -- e.g. two separate pulls of the same source on
+        # different days, both still carrying the placeholder because
+        # resolution hadn't run yet. fetchall() + loop so every matching
+        # as_of gets updated, not just the first.
+        placeholder_rows = con.execute(
             "SELECT as_of FROM player_attributes WHERE player_uid = ? AND source = ?",
             [placeholder, source],
-        ).fetchone()
-        if placeholder_row is None:
+        ).fetchall()
+        if not placeholder_rows:
             # No placeholder row for this source_player_id in this pull --
             # nothing to update. Not a collision; just nothing to do.
             continue
-        as_of = placeholder_row[0]
-        existing = con.execute(
-            "SELECT 1 FROM player_attributes WHERE player_uid = ? AND source = ? AND as_of = ?",
-            [d.chosen_uid, source, as_of],
-        ).fetchone()
-        if existing is not None:
-            # The target (player_uid, source, as_of) row already exists --
-            # updating the placeholder row to this uid would collide on the
-            # primary key. Report rather than silently drop.
-            collisions += 1
-            continue
-        con.execute(
-            "UPDATE player_attributes SET player_uid = ? WHERE player_uid = ? AND source = ? AND as_of = ?",
-            [d.chosen_uid, placeholder, source, as_of],
-        )
+        for placeholder_row in placeholder_rows:
+            as_of = placeholder_row[0]
+            existing = con.execute(
+                "SELECT 1 FROM player_attributes WHERE player_uid = ? AND source = ? AND as_of = ?",
+                [d.chosen_uid, source, as_of],
+            ).fetchone()
+            if existing is not None:
+                # The target (player_uid, source, as_of) row already exists --
+                # updating the placeholder row to this uid would collide on the
+                # primary key. Report rather than silently drop.
+                collisions += 1
+                continue
+            con.execute(
+                "UPDATE player_attributes SET player_uid = ? WHERE player_uid = ? AND source = ? AND as_of = ?",
+                [d.chosen_uid, placeholder, source, as_of],
+            )
     return collisions
 
 
