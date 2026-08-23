@@ -23,6 +23,7 @@ from ffdraft.data import db, retention
 from ffdraft.data.ratelimit import RateLimiter
 from ffdraft.identity import resolve as rz
 from ffdraft.identity.review import build_review, render_review
+from ffdraft.scoring import export, rules
 
 app = typer.Typer(help="Fantasy football draft agent -- Phase 0 foundations.")
 auth_app = typer.Typer(help="Yahoo authentication.")
@@ -30,6 +31,7 @@ league_app = typer.Typer(help="League settings and scoring.")
 players_app = typer.Typer(help="Player universe pulls.")
 projections_app = typer.Typer(help="Player projection pulls.")
 identity_app = typer.Typer(help="Player identity resolution.")
+board_app = typer.Typer(help="The draft board / cheat sheet.")
 data_app = typer.Typer(help="Snapshot and retention management.")
 
 app.add_typer(auth_app, name="auth")
@@ -37,6 +39,7 @@ app.add_typer(league_app, name="league")
 app.add_typer(players_app, name="players")
 app.add_typer(projections_app, name="projections")
 app.add_typer(identity_app, name="identity")
+app.add_typer(board_app, name="board")
 app.add_typer(data_app, name="data")
 
 #: Message shown for any command that needs Tasks 12-15 (Yahoo auth / league pull),
@@ -377,6 +380,73 @@ def identity_review() -> None:
     # there is no basis to call anything draft-relevant yet.
     cov = pipeline.coverage(cfg, con)
     typer.echo(render_review(build_review(decisions, cov.relevant_tuples)))
+
+
+@board_app.command("export")
+def board_export(
+    out: str = typer.Option(
+        "board.csv", "--out", help="Path to write the cheat-sheet CSV."
+    ),
+) -> None:
+    """Write the ranked CSV cheat sheet -- the Phase 1 deliverable.
+
+    Scores the newest `projection_ensemble` snapshot under this league's real
+    rules and writes a board ranked by projected points, carrying a dispersion
+    measure, an honest source count, and two per-row declared omissions
+    (milestone bonuses and DST points-allowed). See ffdraft/scoring/export.py
+    for exactly what `stddev_points` and `source_count` mean.
+
+    Thin caller: all the real work lives in ffdraft.scoring.export so it is
+    reachable by tests without going through CliRunner (docs/DEFERRED.md #3.1).
+
+    The newest snapshot is chosen by `as_of` rather than taking a flag: mixing
+    `as_of` values would double-count a player across pulls, and the board is
+    always "what we know right now".
+    """
+    cfg, con = _ctx()
+
+    if not cfg.league_toml.exists():
+        typer.echo("league.toml not found -- cannot score without scoring rules.")
+        raise typer.Exit(1)
+    r = rules.load_rules(cfg.league_toml)
+
+    newest = con.execute(
+        "SELECT season, as_of FROM projection_ensemble ORDER BY as_of DESC LIMIT 1"
+    ).fetchone()
+    if newest is None:
+        # Fail closed, and name the actual remedy. An empty board written as a
+        # valid-looking header-only CSV is the failure mode this guard exists
+        # to prevent -- it would be discovered at the draft.
+        typer.echo(
+            "projection_ensemble is empty -- nothing to score. Run"
+            " `ffdraft projections pull` and build the ensemble first."
+        )
+        raise typer.Exit(1)
+    season, as_of = newest
+
+    try:
+        written = export.write_cheat_sheet(
+            con, r, out, season=season, as_of=as_of, cfg=cfg,
+            limit=r.draft_pool_size(),
+        )
+    except ValueError as exc:
+        # Fail-closed conditions from write_cheat_sheet (empty snapshot, or a
+        # uid absent from the registry). Reported readably rather than as a
+        # raw traceback; each message already names its own remedy.
+        typer.echo("Cannot write the cheat sheet:")
+        typer.echo(f"  {exc}")
+        raise typer.Exit(1) from exc
+
+    typer.echo(
+        f"wrote {written} row(s) to {out}"
+        f" (season={season} as_of={as_of.isoformat()},"
+        f" pool={r.draft_pool_size()})"
+    )
+    typer.echo(
+        "  NOTE: milestone bonuses are NOT modeled (underrates high-volume"
+        " RB/WR); DST points-allowed is unprojected (underrates DSTs)."
+        " Both are declared on every row."
+    )
 
 
 @data_app.command("purge")
