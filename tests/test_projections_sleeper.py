@@ -112,3 +112,41 @@ def test_def_source_player_id_is_team_code_string():
     df = sleeper_proj.to_records(_payload("proj_sleeper_def.json"))
     assert df["source_player_id"].null_count() == 0
     assert df["source_player_id"].dtype == vocabulary.SCHEMA["source_player_id"]
+
+
+# --- pr_td / pass_int_td collisions (both now map, summed with peers) ---
+
+def test_pr_td_alone_maps_to_def_ret_td():
+    payload = [{"player_id": "HOU", "stats": {"pr_td": 1.0}}]
+    df = sleeper_proj.to_records(payload)
+    assert df["def_ret_td"][0] == 1.0
+
+
+def test_def_kr_td_and_pr_td_together_sum_into_def_ret_td():
+    payload = [{"player_id": "LAR", "stats": {"def_kr_td": 1.0, "pr_td": 2.0}}]
+    df = sleeper_proj.to_records(payload)
+    assert df["def_ret_td"][0] == 3.0
+
+
+def test_def_ret_td_is_null_when_neither_return_td_present():
+    payload = [{"player_id": "NE", "stats": {"def_sacks": 1.0}}]
+    df = sleeper_proj.to_records(payload)
+    assert df["def_ret_td"][0] is None
+
+
+def test_pass_int_td_alone_maps_to_def_td():
+    payload = [{"player_id": "JAX", "stats": {"pass_int_td": 2.0}}]
+    df = sleeper_proj.to_records(payload)
+    assert df["def_td"][0] == 2.0
+
+
+def test_def_fum_td_and_pass_int_td_together_sum_into_def_td():
+    payload = [{"player_id": "MIN", "stats": {"def_fum_td": 1.0, "pass_int_td": 1.0}}]
+    df = sleeper_proj.to_records(payload)
+    assert df["def_td"][0] == 2.0
+
+
+def test_def_td_is_null_when_neither_defensive_td_present():
+    payload = [{"player_id": "SEA", "stats": {"def_sacks": 1.0}}]
+    df = sleeper_proj.to_records(payload)
+    assert df["def_td"][0] is None

@@ -44,10 +44,14 @@ are also dropped.
 
 DST: verified live 2026-08-23, 32 teams. Native keys: `blk_kick,
 def_fum_td, def_kr_td, fum_rec, int, sack, pts_allow_0, yds_allow_0_100,
-gp, pts_*, adp_*` (plus occasional `pass_int_td`, `pr_td`, unmapped and
-dropped). Mapped: `sack` -> `def_sacks`, `int` -> `def_int`, `fum_rec` ->
-`def_fr`, `blk_kick` -> `def_block`, `def_kr_td` -> `def_ret_td`,
-`def_fum_td` -> `def_td` (both are defensive/return TDs). `pts_allow_0`
+gp, pts_*, adp_*` (plus occasional `pass_int_td`, `pr_td`). Mapped:
+`sack` -> `def_sacks`, `int` -> `def_int`, `fum_rec` -> `def_fr`,
+`blk_kick` -> `def_block`. Two canonical columns are each fed by TWO
+native keys that must be SUMMED, not 1:1 mapped (None if neither is
+present, never 0.0 -- same present-or-None semantics as the `two_pt`
+summing above): `def_kr_td` (kick-return TD) and `pr_td` (punt-return TD)
+sum into `def_ret_td`; `def_fum_td` (fumble-return TD) and `pass_int_td`
+(interception-return TD, i.e. a pick-six) sum into `def_td`. `pts_allow_0`
 and `yds_allow_0_100` are deliberately NOT mapped to `def_pa`/`def_ya`:
 they are counts of games falling in a single points/yards bucket, not the
 points-allowed / yards-allowed per-game averages the canonical fields
@@ -92,14 +96,23 @@ _STAT_MAP: dict[str, str] = {
     "int": "def_int",
     "fum_rec": "def_fr",
     "blk_kick": "def_block",
-    "def_kr_td": "def_ret_td",
-    "def_fum_td": "def_td",
 }
 
 #: Two-point conversions are split by play type in the source; the
 #: canonical vocabulary has a single `two_pt`. Sum whichever are present;
 #: if none are present the result is None, not 0.0.
 _TWO_PT_KEYS: tuple[str, ...] = ("pass_2pt", "rush_2pt", "rec_2pt")
+
+#: Two or more native keys collide onto a single canonical column and must
+#: be summed rather than 1:1 mapped (same present-or-None semantics as
+#: `_TWO_PT_KEYS`/`_sum_present` below): `def_kr_td` (kick-return TD) and
+#: `pr_td` (punt-return TD) are both return touchdowns -> `def_ret_td`;
+#: `def_fum_td` (fumble-return TD) and `pass_int_td` (interception-return
+#: TD, i.e. a pick-six) are both defensive touchdowns -> `def_td`.
+_SUMMED_STAT_MAP: dict[str, tuple[str, ...]] = {
+    "def_ret_td": ("def_kr_td", "pr_td"),
+    "def_td": ("def_fum_td", "pass_int_td"),
+}
 
 
 def _get(client, url, *, limiter, con, params=None) -> httpx.Response:
@@ -131,11 +144,16 @@ def _entries(payload) -> list[dict]:
     return []
 
 
-def _two_pt(stats: dict) -> float | None:
-    present = [stats[k] for k in _TWO_PT_KEYS if stats.get(k) is not None]
+def _sum_present(stats: dict, keys: tuple[str, ...]) -> float | None:
+    """Sum whichever of `keys` are present in `stats`; None if none are."""
+    present = [stats[k] for k in keys if stats.get(k) is not None]
     if not present:
         return None
     return float(sum(present))
+
+
+def _two_pt(stats: dict) -> float | None:
+    return _sum_present(stats, _TWO_PT_KEYS)
 
 
 def to_records(payload: object) -> pl.DataFrame:
@@ -156,6 +174,8 @@ def to_records(payload: object) -> pl.DataFrame:
             row[canonical_key] = float(value) if value is not None else None
 
         row["two_pt"] = _two_pt(stats)
+        for canonical_key, native_keys in _SUMMED_STAT_MAP.items():
+            row[canonical_key] = _sum_present(stats, native_keys)
 
         rows.append(row)
 
