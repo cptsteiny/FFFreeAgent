@@ -1,0 +1,101 @@
+# League 512030 "All the Marbles" scoring rules.
+#
+# PROVENANCE: hand-transcribed from the Yahoo Scoring & Settings page,
+# captured 2026-08-22. NOT machine-verified -- Yahoo API access is blocked
+# (docs/DEFERRED.md 1.1). When Phase 0 Task 15 lands it generates
+# league.generated.toml; DIFF the two rather than overwriting this file.
+# Any discrepancy means every projection priced before it was subtly wrong.
+
+[league]
+league_id = "512030"
+name = "All the Marbles"
+teams = 12
+bench_slots = 6
+
+[roster]
+QB = 1
+WR = 2
+RB = 1
+TE = 1
+FLEX = 2      # W/R/T
+K = 1
+DEF = 1
+
+[scoring]
+# Passing. 25 yds/pt -> 0.04 per yard.
+pass_yds = 0.04
+pass_tds = 4.0
+pass_ints = -3.0        # league value; Yahoo default is -1
+
+# Rushing / receiving. 10 yds/pt -> 0.1 per yard.
+rush_yds = 0.1
+rush_tds = 6.0
+rec = 1.0               # FULL PPR; Yahoo default is 0.5
+rec_yds = 0.1
+rec_tds = 6.0
+
+# Returns. 20 yds/pt -> 0.05 per yard. Yahoo default is 0.
+ret_yds = 0.05
+ret_tds = 6.0
+
+two_pt = 2.0
+
+# FUMBLES STACK. Both lines fire in Yahoo, so a LOST fumble costs -3 total
+# (-1 fumble, -2 fumbles lost) and a retained fumble costs -1. This is
+# intentional and confirmed against the settings page -- do not "fix" it.
+fumbles = -1.0
+fumbles_lost = -2.0
+
+# Kicking, distance-tiered.
+fg_0_19 = 3.0
+fg_20_29 = 3.0
+fg_30_39 = 3.0
+fg_40_49 = 4.0
+fg_50p = 5.0
+fg_miss_0_19 = -3.0
+fg_miss_20_29 = -2.0
+fg_miss_30_39 = -1.0
+xp_made = 1.0
+xp_miss = -1.0
+
+# Defense / special teams.
+def_sacks = 1.0
+def_int = 3.0           # league value; Yahoo default is 2
+def_fr = 4.0            # league value; Yahoo default is 2
+def_td = 6.0
+def_safety = 2.0
+def_block = 2.0
+def_ret_td = 6.0
+def_4th_stop = 2.0      # league value; Yahoo default is 0
+def_xp_ret = 2.0
+
+# Tiered tables. Keys are inclusive lower bounds; the engine selects the
+# highest key <= the projected value.
+[scoring.dst_points_allowed]
+0 = 10.0
+1 = 7.0
+7 = 3.0                 # league value; Yahoo default is 4
+14 = 1.0
+21 = 0.0
+28 = -1.0
+35 = -3.0               # league value; Yahoo default is -4
+
+[scoring.dst_yards_allowed]
+0 = 6.0
+100 = 4.0
+200 = 1.0
+300 = 0.0
+400 = -1.0
+500 = -3.0
+
+# NOT MODELLED IN PHASE 1 -- recorded so the omission is explicit, not forgotten.
+# This league scores per-game yardage milestones:
+#   passing   1 pt @200 yds, 2 @300, 3 @400
+#   rushing   1 pt @50, 2 @100, 3 @150
+#   receiving 1 pt @50, 2 @100, 3 @150
+# These cannot be derived from season totals -- a 1,200-yard projection says
+# nothing about how many individual games cleared 100. Modelling them needs
+# per-game distributions (Phase 2). The known bias is systematic underrating
+# of high-volume RB/WR. See the Phase 1 spec section 1.
+[unmodeled]
+milestone_bonuses = true
