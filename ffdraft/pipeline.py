@@ -332,6 +332,16 @@ def pull_all(
 ) -> list[PullResult]:
     """Pull every requested source into a snapshot + player_attributes.
 
+    ONE `as_of` FOR THE WHOLE RUN. The timestamp is stamped once here and
+    threaded into every source, because projection_ensemble.aggregate groups by
+    (player_uid, season, as_of, stat) -- an as_of is the identifier of a pull,
+    not of a source within it. When each source stamped its own (the fetches
+    are seconds apart, so they never collided), no two sources ever shared a
+    group key: the ensemble could only ever see ONE source at a time, every
+    player came back with source_count = 1 and a NULL stddev, and the entire
+    cross-source consensus silently produced nothing. Nothing errored -- the
+    run reported success over a board priced off a single source.
+
     One source failing must not abort the others: each is wrapped in its own
     try/except so a network hiccup on, say, espn still lets sleeper, nflverse,
     ffb_ids, and fantasypros complete. The failure is recorded on the returned
@@ -1181,8 +1191,15 @@ def _pull_one_projection(
     season: int,
     limiter: RateLimiter,
     api_key: str | None,
+    as_of: datetime,
 ) -> ProjectionPullResult:
     """Fetch, convert, snapshot, and load exactly one projection source.
+
+    `as_of` is REQUIRED and belongs to the RUN, not to this source. It is
+    keyword-only and undefaulted on purpose: a default would let a future call
+    site quietly fall back to a per-source timestamp again, which is precisely
+    the silent failure this signature exists to prevent. See pull_projections'
+    docstring for what that costs.
 
     Raises on failure -- the caller (pull_projections) is what catches
     per-source, so that catch lives in one place instead of being duplicated in
@@ -1231,11 +1248,15 @@ def _pull_one_projection(
     # unresolved rows included. Parquet is truth: a row we could not resolve
     # today may well resolve after the next `identity resolve`, and dropping it
     # from the snapshot would destroy data the DB cache does not own.
+    # `now=as_of` so the snapshot log and player_projections agree on one
+    # instant: a snapshot stamped independently of the row load would make the
+    # parquet on disk untraceable to the rows it produced.
     meta = snapshot.write_snapshot(
-        cfg, con, source, PROJECTION_ENTITY, df, retention_class="reference"
+        cfg, con, source, PROJECTION_ENTITY, df,
+        retention_class="reference", now=as_of,
     )
     loaded, skipped = _load_projections(
-        con, df, source=source, season=season, as_of=meta.pulled_at
+        con, df, source=source, season=season, as_of=as_of
     )
     return ProjectionPullResult(
         source, loaded, meta.snapshot_id, skipped_unresolved=skipped
@@ -1254,6 +1275,16 @@ def pull_projections(
 ) -> list[ProjectionPullResult]:
     """Pull every requested projection source into a snapshot + player_projections.
 
+    ONE `as_of` FOR THE WHOLE RUN. The timestamp is stamped once here and
+    threaded into every source, because projection_ensemble.aggregate groups by
+    (player_uid, season, as_of, stat) -- an as_of is the identifier of a pull,
+    not of a source within it. When each source stamped its own (the fetches
+    are seconds apart, so they never collided), no two sources ever shared a
+    group key: the ensemble could only ever see ONE source at a time, every
+    player came back with source_count = 1 and a NULL stddev, and the entire
+    cross-source consensus silently produced nothing. Nothing errored -- the
+    run reported success over a board priced off a single source.
+
     One source failing must not abort the others: each is wrapped in its own
     try/except so a network hiccup on, say, espn still lets sleeper and
     fantasypros complete. The failure is recorded on the returned
@@ -1264,13 +1295,15 @@ def pull_projections(
     """
     wanted = sources if sources is not None else PROJECTION_SOURCES
     results: list[ProjectionPullResult] = []
+    # Stamped ONCE, outside the loop -- see the docstring.
+    as_of = _utcnow()
 
     for source in wanted:
         try:
             results.append(
                 _pull_one_projection(
                     cfg, con, source, client=client, season=season,
-                    limiter=limiter, api_key=api_key,
+                    limiter=limiter, api_key=api_key, as_of=as_of,
                 )
             )
         except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring

@@ -228,3 +228,125 @@ def test_skipped_unresolved_is_reported_per_source(cfg, con, monkeypatch):
     result = pipeline.ProjectionPullResult("sleeper", 0, "snap", skipped_unresolved=7)
     assert result.skipped_unresolved == 7
     assert result.error is None
+
+
+def _stub_all_projection_fetches(monkeypatch, con) -> None:
+    """Replace every adapter's fetch/to_records with an in-memory stub.
+
+    NO NETWORK: the repo's real .env holds a live FANTASYPROS_API_KEY, so a
+    pull_projections test that let any adapter reach httpx would make a real
+    API call during the suite. Both halves are stubbed -- fetch so nothing
+    leaves the process, to_records so the frame is a hand-built one whose ids
+    resolve against the xref rows the test inserted.
+    """
+    from ffdraft.projections.sources import espn_proj, fantasypros_proj, sleeper_proj
+
+    def _frame_for(source: str, player_id: str) -> pl.DataFrame:
+        return _frame(
+            [{"source": source, "source_player_id": player_id, "player_uid": None,
+              "rush_yds": 100.0}]
+        )
+
+    def _positional(source: str):
+        """One DISTINCT player per to_records call.
+
+        FantasyPros and Sleeper are position-scoped, so _pull_one_projection
+        calls to_records once per position and concatenates. A stub returning
+        the SAME row every time would build a frame with six identical rows and
+        trip player_projections' primary key -- an artifact of the stub, not of
+        the code under test. Handing back a different id per call mirrors what
+        the real adapters do: each position yields its own players.
+        """
+        calls = {"n": 0}
+
+        def _to_records(*a, **k):
+            calls["n"] += 1
+            return _frame_for(source, f"p{calls['n']}")
+
+        return _to_records
+
+    monkeypatch.setattr(
+        fantasypros_proj, "fetch", lambda *a, **k: ({}, b"{}")
+    )
+    monkeypatch.setattr(
+        fantasypros_proj, "to_records", _positional("fantasypros")
+    )
+    monkeypatch.setattr(sleeper_proj, "fetch", lambda *a, **k: ({}, b"{}"))
+    monkeypatch.setattr(sleeper_proj, "to_records", _positional("sleeper"))
+    monkeypatch.setattr(espn_proj, "fetch", lambda *a, **k: ({}, b"{}"))
+    monkeypatch.setattr(espn_proj, "to_records", _positional("espn"))
+
+
+def test_one_pull_stamps_a_single_as_of_across_every_source(cfg, con, monkeypatch):
+    """THE ensemble invariant: one pull, one as_of, for all three sources.
+
+    projection_ensemble's aggregate() groups by (player_uid, season, as_of,
+    stat). When each source stamps its own timestamp -- seconds apart, because
+    each fetch takes time -- no two sources ever share an as_of, so a group can
+    only ever contain ONE source. The consensus mean is then that one source's
+    value, source_count is always 1, and the stddev is always NULL: the entire
+    point of the ensemble silently produces nothing, with no error anywhere.
+    Pinning count(DISTINCT as_of) == 1 is what makes that failure loud.
+    """
+    for source in pipeline.PROJECTION_SOURCES:
+        for n in range(1, 7):
+            _xref(con, source, f"p{n}", f"p{n:05d}")
+    _stub_all_projection_fetches(monkeypatch, con)
+
+    results = pipeline.pull_projections(
+        cfg, con, client=object(), season=2026,
+        limiter=object(), api_key="test-key-not-real",
+    )
+    assert [r.error for r in results] == [None, None, None]
+    assert [r.row_count for r in results] == [
+        len(pipeline._FANTASYPROS_POSITIONS), len(pipeline._SLEEPER_POSITIONS), 1,
+    ]
+
+    distinct = con.execute(
+        "SELECT count(DISTINCT as_of) FROM player_projections"
+    ).fetchone()[0]
+    assert distinct == 1, (
+        f"expected one as_of for the whole pull, got {distinct} --"
+        " the ensemble cannot group across sources"
+    )
+    sources = con.execute(
+        "SELECT count(DISTINCT source) FROM player_projections"
+    ).fetchone()[0]
+    assert sources == len(pipeline.PROJECTION_SOURCES)
+
+
+def test_the_run_as_of_is_the_one_written_to_every_row(cfg, con, monkeypatch):
+    """Stronger than 'they agree': the stamped instant must be the RUN's own.
+
+    Pinning the exact value rules out the near-miss fix where each source still
+    makes its own timestamp and they merely happen to collide at whatever
+    resolution the assertion looks at. player_projections.as_of is a bare
+    TIMESTAMP, so DuckDB stores the aware instant as its naive local
+    equivalent; the comparison is therefore against that same conversion, not
+    against a tz-aware value the column cannot hold."""
+    for source in pipeline.PROJECTION_SOURCES:
+        for n in range(1, 7):
+            _xref(con, source, f"p{n}", f"p{n:05d}")
+    _stub_all_projection_fetches(monkeypatch, con)
+
+    fixed = datetime(2026, 8, 23, 7, 20, 40, 301249, tzinfo=timezone.utc)
+    monkeypatch.setattr(pipeline, "_utcnow", lambda: fixed)
+
+    pipeline.pull_projections(
+        cfg, con, client=object(), season=2026,
+        limiter=object(), api_key="test-key-not-real",
+    )
+    stamps = [
+        r[0] for r in con.execute(
+            "SELECT DISTINCT as_of FROM player_projections"
+        ).fetchall()
+    ]
+    assert len(stamps) == 1
+    assert stamps[0] == fixed.astimezone().replace(tzinfo=None)
+
+    # And the snapshot log agrees with the rows it produced, for all three.
+    logged = con.execute(
+        "SELECT DISTINCT pulled_at FROM snapshot_log WHERE entity = ?",
+        [pipeline.PROJECTION_ENTITY],
+    ).fetchall()
+    assert [r[0] for r in logged] == stamps
