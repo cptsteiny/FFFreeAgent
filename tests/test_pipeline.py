@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 from datetime import datetime, timezone
 
@@ -474,3 +475,99 @@ def test_one_source_failing_does_not_stop_the_others(cfg, con, client, limiter, 
     assert by_source["sleeper"].error is not None
     assert by_source["nflverse"].error is None
     assert by_source["nflverse"].row_count > 0
+
+
+@respx.mock
+def test_sleeper_pull_also_snapshots_adp(cfg, con, client, limiter, fixtures_dir):
+    """Sleeper is the SECOND ADP source. Its projections endpoint already
+    carries adp_ppr per player; pull_all must snapshot that under
+    (source='sleeper', entity='adp') so a second draft-position opinion is
+    available on disk without a second network round at read time."""
+    payload = json.loads((fixtures_dir / "sleeper_players.json").read_text())
+    respx.get("https://api.sleeper.app/v1/players/nfl").mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+    adp_payload = json.loads((fixtures_dir / "sleeper_adp_wr.json").read_text())
+    respx.get("https://api.sleeper.com/projections/nfl/2026").mock(
+        return_value=httpx.Response(200, json=adp_payload)
+    )
+
+    results = pipeline.pull_all(
+        cfg, con, client=client, season=2026, limiter=limiter, sources=["sleeper"]
+    )
+
+    assert results[0].error is None
+    row = con.execute(
+        "SELECT source, entity, retention_class, row_count FROM snapshot_log"
+        " WHERE source = 'sleeper' AND entity = 'adp'"
+    ).fetchone()
+    assert row is not None, "no adp snapshot was written for sleeper"
+    assert row[:3] == ("sleeper", "adp", "reference")
+    assert row[3] > 0
+    # The players snapshot must still be there, exactly once.
+    players_rows = con.execute(
+        "SELECT count(*) FROM snapshot_log WHERE source = 'sleeper' AND entity = 'players'"
+    ).fetchone()[0]
+    assert players_rows == 1
+
+
+@respx.mock
+def test_sleeper_adp_snapshot_never_stores_the_999_sentinel(cfg, con, client, limiter, fixtures_dir):
+    """End-to-end guard on the sentinel: whatever lands on disk under
+    (sleeper, adp) must not contain a literal 999 masquerading as an ADP."""
+    payload = json.loads((fixtures_dir / "sleeper_players.json").read_text())
+    respx.get("https://api.sleeper.app/v1/players/nfl").mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+    adp_payload = json.loads((fixtures_dir / "sleeper_adp_wr.json").read_text())
+    respx.get("https://api.sleeper.com/projections/nfl/2026").mock(
+        return_value=httpx.Response(200, json=adp_payload)
+    )
+
+    pipeline.pull_all(
+        cfg, con, client=client, season=2026, limiter=limiter, sources=["sleeper"]
+    )
+
+    path = con.execute(
+        "SELECT path FROM snapshot_log WHERE source = 'sleeper' AND entity = 'adp'"
+    ).fetchone()[0]
+    stored = pl.read_parquet(Path(cfg.root) / path / "data.parquet")
+    assert stored.filter(pl.col("adp") == 999.0).height == 0
+    assert stored.filter(pl.col("adp") == 0.0).height == 0
+    assert stored["adp"].drop_nulls().len() > 0
+
+
+@respx.mock
+def test_sleeper_adp_outage_does_not_lose_the_players_snapshot(cfg, con, client, limiter, fixtures_dir):
+    """Same failure-isolation contract as fantasypros: the ADP half is a
+    separate endpoint, so its outage must not cost the players snapshot that
+    already succeeded. Reported on PullResult.adp_error, never folded into
+    `error` (which means "this source produced nothing usable")."""
+    payload = json.loads((fixtures_dir / "sleeper_players.json").read_text())
+    respx.get("https://api.sleeper.app/v1/players/nfl").mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+    respx.get("https://api.sleeper.com/projections/nfl/2026").mock(
+        return_value=httpx.Response(503)
+    )
+
+    results = pipeline.pull_all(
+        cfg, con, client=client, season=2026, limiter=limiter, sources=["sleeper"]
+    )
+
+    result = results[0]
+    assert result.error is None, f"sleeper reported as a total failure: {result.error}"
+    assert result.adp_error is not None
+    assert result.row_count > 0
+
+    players_row = con.execute(
+        "SELECT source, entity, row_count FROM snapshot_log"
+        " WHERE source = 'sleeper' AND entity = 'players'"
+    ).fetchone()
+    assert players_row is not None, "players snapshot LOST to an unrelated projections outage"
+    assert players_row[2] > 0
+
+    adp_rows = con.execute(
+        "SELECT count(*) FROM snapshot_log WHERE source = 'sleeper' AND entity = 'adp'"
+    ).fetchone()[0]
+    assert adp_rows == 0

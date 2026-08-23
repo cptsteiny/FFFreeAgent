@@ -53,8 +53,12 @@ _ENTITY = {
     "fantasypros": "players",
 }
 
-#: The ADP snapshot fantasypros ALSO writes, under its own entity, alongside
-#: its "players" snapshot -- see _pull_one's fantasypros branch. Coverage
+#: The ADP snapshot the ADP-bearing sources ALSO write, under their own
+#: entity, alongside their "players" snapshot -- see _pull_one's fantasypros
+#: and sleeper branches. TWO sources write under this entity now
+#: (fantasypros' consensus-rankings ADP and sleeper's adp_ppr), each under
+#: its own `source`, so any lookup here must be keyed on (source, entity)
+#: and never on entity alone. Coverage
 #: (pipeline.coverage, Unit 3) needs draft-relevance, which needs the ADP
 #: frame (fantasypros.rankings_to_adp), and that frame previously had no
 #: snapshot at all: pull_all only ever wrote players_to_records. A separate
@@ -90,8 +94,10 @@ class PullResult:
     #: number. Added as a defaulted field (same pattern as skipped_null_id)
     #: so positional construction elsewhere keeps working.
     skipped_duplicate_id: int = 0
-    #: FantasyPros only: set when the players fetch/snapshot succeeded but the
-    #: consensus-rankings/ADP fetch or its snapshot failed. Added as a
+    #: Set when the source's players fetch/snapshot succeeded but its ADP
+    #: fetch or that snapshot failed. Used by BOTH ADP-bearing sources:
+    #: fantasypros (consensus-rankings) and sleeper (the projections endpoint,
+    #: which carries adp_ppr). Added as a
     #: defaulted field (same pattern as skipped_null_id) so positional
     #: construction elsewhere keeps working. Deliberately NOT folded into
     #: `error`: `error` means "this source produced nothing usable" and
@@ -256,6 +262,40 @@ def _pull_one(
     elif source == "sleeper":
         payload = sleeper.fetch(client)
         df = sleeper.to_records(payload)
+
+        # Players snapshot + player_attributes load FIRST and outside any
+        # try/except, exactly as in the fantasypros branch below -- that half
+        # of the pull is unconditional. Only once it is durable do we attempt
+        # the ADP half.
+        meta = snapshot.write_snapshot(cfg, con, source, entity, df, retention_class="reference")
+        skipped = _load_player_attributes(con, source, meta.pulled_at, df)
+
+        # Sleeper is the SECOND ADP source (fantasypros is the first). Its
+        # ADP rides on the projections endpoint, which is a DIFFERENT host and
+        # a different endpoint from the players universe fetched above, so it
+        # gets its OWN try/except for exactly the reason the fantasypros ADP
+        # fetch does: a projections outage is unrelated to the players
+        # endpoint's health, and must not propagate up through pull_all's
+        # per-source catch and cost us a players snapshot that already
+        # succeeded. That players frame is what resolve_all and the entire
+        # coverage measurement consume; losing it to an unrelated failure
+        # would be the worst outage available here. The failure is captured on
+        # PullResult.adp_error instead -- reported, never silent, but never
+        # conflated with `error` (which means "this source produced nothing
+        # usable" and drives the CLI's non-zero exit).
+        adp_error: str | None = None
+        try:
+            adp_payload = sleeper.fetch_all_adp(client, season, limiter=limiter, con=con)
+            adp_df = sleeper.projections_to_adp(adp_payload)
+            snapshot.write_snapshot(cfg, con, source, _ADP_ENTITY, adp_df, retention_class="reference")
+        except Exception as exc:  # noqa: BLE001 -- deliberately broad, see comment above
+            adp_error = str(exc)
+
+        return PullResult(
+            source, entity, meta.row_count, meta.snapshot_id,
+            skipped_null_id=skipped.null_id, skipped_duplicate_id=skipped.duplicate_id,
+            adp_error=adp_error,
+        )
     elif source == "espn":
         pro_teams = espn.fetch_pro_teams(client, season)
         payload = espn.fetch(client, season)
