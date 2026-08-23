@@ -28,12 +28,14 @@ app = typer.Typer(help="Fantasy football draft agent -- Phase 0 foundations.")
 auth_app = typer.Typer(help="Yahoo authentication.")
 league_app = typer.Typer(help="League settings and scoring.")
 players_app = typer.Typer(help="Player universe pulls.")
+projections_app = typer.Typer(help="Player projection pulls.")
 identity_app = typer.Typer(help="Player identity resolution.")
 data_app = typer.Typer(help="Snapshot and retention management.")
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(league_app, name="league")
 app.add_typer(players_app, name="players")
+app.add_typer(projections_app, name="projections")
 app.add_typer(identity_app, name="identity")
 app.add_typer(data_app, name="data")
 
@@ -241,6 +243,56 @@ def players_pull() -> None:
                 # way skipped_null_id is: in the human-read summary, not just
                 # a field nobody looks at.
                 typer.echo(f"    ADP snapshot FAILED: {r.adp_error}")
+
+    if failed:
+        typer.echo(f"\n{len(failed)} of {len(results)} source(s) failed.")
+        raise typer.Exit(1)
+    typer.echo(f"\nAll {len(results)} source(s) pulled successfully.")
+
+
+@projections_app.command("pull")
+def projections_pull() -> None:
+    """Pull season projections from every source into a snapshot + player_projections.
+
+    Thin caller: all the real work (per-position fetches, to_records, writing
+    snapshots, the read-only identity join, per-source failure isolation) lives
+    in ffdraft.pipeline.pull_projections so it is reachable by tests without
+    going through CliRunner (docs/DEFERRED.md #3.1).
+
+    This command READS player_xref -- it never assigns a player_uid. Run
+    `ffdraft players pull` and `ffdraft identity resolve` first, or every
+    projection row will land in the skipped-unresolved count with nothing
+    loaded.
+    """
+    cfg, con = _ctx()
+    # Same defensible default as players_pull: no season config knob exists,
+    # so the current calendar year is "this draft's season".
+    season = datetime.now(timezone.utc).year
+
+    with httpx.Client() as client:
+        results = pipeline.pull_projections(
+            cfg, con, client=client, season=season, limiter=RateLimiter(),
+            api_key=cfg.fantasypros_api_key,
+        )
+
+    failed = [r for r in results if r.error is not None]
+    for r in results:
+        if r.error is not None:
+            typer.echo(f"  {r.source:<12} FAILED: {r.error}")
+        else:
+            line = f"  {r.source:<12} {r.row_count} players -> snapshot {r.snapshot_id}"
+            if r.skipped_unresolved:
+                # Fail-closed rows: a source id with no player_xref entry is
+                # skipped rather than loaded under an invented uid (see
+                # pipeline._load_projections). Surfaced here so a source
+                # quietly loading nothing shows up in the summary a human
+                # reads, with the actual remedy named -- the overwhelmingly
+                # common cause is that identity resolve has not been run.
+                line += (
+                    f" ({r.skipped_unresolved} skipped: no player_xref entry"
+                    " -- run `ffdraft identity resolve`)"
+                )
+            typer.echo(line)
 
     if failed:
         typer.echo(f"\n{len(failed)} of {len(results)} source(s) failed.")

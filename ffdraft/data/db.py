@@ -65,6 +65,41 @@ CREATE TABLE IF NOT EXISTS api_call_log (
   called_at TIMESTAMP, source VARCHAR, endpoint VARCHAR,
   status_code INTEGER, latency_ms INTEGER, error_kind VARCHAR, retry_count INTEGER
 );
+
+-- Projections are stored LONG -- one row per (player, source, season, as_of,
+-- stat) -- not wide with one column per canonical stat. This is load-bearing,
+-- not a style choice:
+--
+--   (1) NULL IS NOT ZERO. A stat a source does not project is simply an
+--       ABSENT ROW here. In a wide table the same fact would have to be a
+--       NULL in one of 37 columns, which is one careless COALESCE away from
+--       becoming a fabricated 0.0 -- and "projected zero" is a genuinely
+--       different fact from "not projected", especially for kickers and DSTs
+--       where sources disagree about which tiers they cover at all.
+--   (2) The ensemble's source_count then falls out of a GROUP BY
+--       (player_uid, season, as_of, stat) instead of requiring a null-count
+--       across 37 columns per row.
+--   (3) Adding a canonical stat is zero schema churn.
+--
+-- player_uid here is ALWAYS a real registry uid: rows whose source id has no
+-- player_xref entry are skipped and counted upstream (see
+-- pipeline._load_projections), never loaded under a placeholder. Phase 1
+-- reads the registry; it never assigns.
+CREATE TABLE IF NOT EXISTS player_projections (
+  player_uid VARCHAR, source VARCHAR, season INTEGER, as_of TIMESTAMP,
+  stat VARCHAR, value DOUBLE,
+  PRIMARY KEY (player_uid, source, season, as_of, stat)
+);
+
+-- Per-stat ensemble across sources, same long shape and same key minus
+-- `source`. `source_count` is how many sources actually projected that stat,
+-- which is exactly why the absent-row rule above matters: a source that did
+-- not project a stat must not be counted as having projected zero.
+CREATE TABLE IF NOT EXISTS projection_ensemble (
+  player_uid VARCHAR, season INTEGER, as_of TIMESTAMP, stat VARCHAR,
+  mean DOUBLE, stddev DOUBLE, source_count INTEGER,
+  PRIMARY KEY (player_uid, season, as_of, stat)
+);
 """
 
 

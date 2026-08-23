@@ -1,9 +1,16 @@
 """Pulls every configured player-universe source into a snapshot + player_attributes,
-and resolves those snapshots into permanent player identities.
+resolves those snapshots into permanent player identities, and (Phase 1) pulls
+season projections into player_projections against those identities.
 
-Thin CLI callers (`ffdraft players pull`, `ffdraft identity resolve`) delegate here
-so the logic is reachable by tests without going through `CliRunner` -- see
-docs/DEFERRED.md #3.1 and #3.2.
+Thin CLI callers (`ffdraft players pull`, `ffdraft identity resolve`,
+`ffdraft projections pull`) delegate here so the logic is reachable by tests
+without going through `CliRunner` -- see docs/DEFERRED.md #3.1 and #3.2.
+
+The identity direction differs sharply between the two halves of this module and
+must not be blurred: the player-universe pull WRITES placeholder uids that Unit 2
+later overwrites, whereas the projection pull only ever READS player_xref and
+skips (counting) any row it cannot resolve. The registry is append-only; Phase 1
+never assigns a uid.
 """
 from __future__ import annotations
 
@@ -23,6 +30,8 @@ from ffdraft.data.sources import espn, fantasypros, ffb_ids, nflverse, sleeper
 from ffdraft.identity import resolve as rz
 from ffdraft.identity.normalize import load_aliases
 from ffdraft.identity.registry import Registry, seed_dst_entries
+from ffdraft.projections import vocabulary
+from ffdraft.projections.sources import espn_proj, fantasypros_proj, sleeper_proj
 
 #: Every source this unit knows how to pull, in a fixed, deterministic order.
 #: Order matters only for the CLI's printed summary and for test determinism --
@@ -996,3 +1005,275 @@ def coverage(
         by_source=by_source,
         relevant_tuples=frozenset(relevant_tuples),
     )
+
+
+# ---------------------------------------------------------------------------
+# `ffdraft projections pull` -- Phase 1. Pulls each source's season projections
+# into a snapshot + player_projections, resolving identities READ-ONLY.
+# ---------------------------------------------------------------------------
+
+#: Projection sources, in a fixed deterministic order. Order matters only for
+#: the CLI's printed summary and test determinism -- each source's fetch is
+#: independent and a failure in one never affects another (see the per-source
+#: try/except in pull_projections). Deliberately a SEPARATE list from
+#: ALL_SOURCES: nflverse and ffb_ids are crosswalk/universe feeds with no
+#: projections at all, and espn/sleeper/fantasypros use entirely different
+#: endpoints here than they do for the player universe.
+PROJECTION_SOURCES = ["fantasypros", "sleeper", "espn"]
+
+#: Snapshot entity for every projection pull. One name across all three
+#: sources, distinct from the universe entities in _ENTITY ("players") so a
+#: newest-snapshot lookup can never confuse a projection frame for a player
+#: universe frame -- the exact ambiguity _newest_snapshot_path exists to fix
+#: for fantasypros' two entities.
+PROJECTION_ENTITY = "projections"
+
+#: Positions to request per position-scoped source. Both FantasyPros and
+#: Sleeper require a `position` query parameter and return only that position,
+#: so a full board is one request per position, not one request total. The
+#: DST token differs by source -- FantasyPros says "DST", Sleeper says "DEF"
+#: (see each adapter's module docstring) -- so these are two separate lists,
+#: not one shared constant with a rename at the call site. ESPN is absent:
+#: its `leaguedefaults/3` endpoint returns every position in a single response
+#: bounded by `limit`, so it takes no position argument at all.
+_FANTASYPROS_POSITIONS = ["QB", "RB", "WR", "TE", "K", "DST"]
+_SLEEPER_POSITIONS = ["QB", "RB", "WR", "TE", "K", "DEF"]
+
+#: How many players to ask ESPN for in the single kona_player_info request.
+#: Generous enough to cover the full draftable universe plus deep bench --
+#: the endpoint sorts by percent-owned descending, so a too-small limit
+#: silently truncates the tail of the board rather than erroring.
+_ESPN_LIMIT = 1500
+
+
+def _utcnow() -> datetime:
+    """The current instant, timezone-aware.
+
+    A named helper rather than an inline `datetime.now(timezone.utc)` at each
+    of the several call sites below, so tests have one thing to reach for as
+    an `as_of` and so a naive datetime can never sneak into a snapshot's
+    `require_aware` check by way of a hand-rolled call.
+    """
+    return datetime.now(timezone.utc)
+
+
+@dataclass(frozen=True)
+class ProjectionPullResult:
+    source: str
+    row_count: int
+    snapshot_id: str | None
+    error: str | None = None
+    #: Projection rows dropped because (source, source_player_id) had no
+    #: player_xref entry -- i.e. Phase 0's identity resolution has never seen
+    #: that id. Fail-closed by design: Phase 1 READS the registry and must
+    #: never assign a uid (the registry is append-only, and an invented uid is
+    #: permanent and unsplittable -- see _SEED_SOURCES' docstring for what that
+    #: costs). Loading such a row under a placeholder would put a projection on
+    #: the board attached to nothing, so it is skipped instead. Surfaced here
+    #: as a defaulted field, mirroring PullResult.skipped_null_id exactly, so
+    #: the CLI summary and callers can see a source quietly losing rows -- the
+    #: usual remedy is "run `ffdraft identity resolve` first".
+    skipped_unresolved: int = 0
+
+
+def _load_projections(
+    con: duckdb.DuckDBPyConnection,
+    df: pl.DataFrame,
+    *,
+    source: str,
+    season: int,
+    as_of: datetime,
+) -> tuple[int, int]:
+    """Load `df` into player_projections. Returns (players_loaded, players_skipped).
+
+    Both halves of this function exist to enforce one rule each.
+
+    IDENTITIES ARE READ, NEVER ASSIGNED. Each row's (source, source_player_id)
+    is looked up in player_xref -- whose PRIMARY KEY is exactly that pair -- to
+    get a real registry player_uid. A row whose pair has no xref entry is
+    SKIPPED and COUNTED, never loaded under a placeholder or an invented uid.
+    This is the opposite of _load_player_attributes' policy above, and
+    deliberately so: that function writes a clearly-marked
+    `unresolved:{source}:{id}` placeholder because Unit 2 runs *afterwards* and
+    overwrites it. Nothing runs afterwards here. A placeholder written into
+    player_projections would never be resolved, and would put a projection on
+    the board attached to no real player -- so an unresolvable projection is
+    dropped and reported rather than stored.
+
+    The lookup joins on BOTH columns. Joining on source_player_id alone would
+    be an outright mis-identification rather than a miss: '1875' is a real
+    sleeper id and could equally be a real espn id for a completely different
+    player, and the cross-source match would attach a real, WRONG uid --
+    silently, and worse than any skip. The ids are VARCHAR on both sides
+    (verified live: all three sources store and emit strings, including
+    sleeper's DST rows keyed 'HOU'), so this is a straight string equality with
+    no casting.
+
+    NULL IS NOT ZERO. The table is long -- one row per (player, source, season,
+    as_of, stat) -- and a stat whose value is None produces NO ROW AT ALL. A
+    stat a source did not project is therefore absent, which is a genuinely
+    different fact from a source projecting 0.0, and a projected 0.0 IS
+    written (the guard is `is None`, never a falsy test -- see the
+    corresponding test). Sources disagree substantially about which stats they
+    even cover -- FantasyPros publishes no field-goal distance tiers at all,
+    ESPN omits fumbles -- so collapsing "absent" into "zero" here would price a
+    kicker's board off fabricated zeroes.
+
+    Re-running at the same (source, season, as_of) must be a clean replace, not
+    a primary-key violation: we delete-then-insert scoped to exactly that
+    triple, the same policy _load_player_attributes uses, rather than relying
+    on ON CONFLICT.
+    """
+    con.execute(
+        "DELETE FROM player_projections WHERE source = ? AND season = ? AND as_of = ?",
+        [source, season, as_of],
+    )
+
+    stat_columns = [c for c in df.columns if c in set(vocabulary.CANONICAL_STATS)]
+
+    loaded = 0
+    skipped = 0
+    rows: list[list] = []
+    for record in df.iter_rows(named=True):
+        source_player_id = record.get("source_player_id")
+        player_uid = None
+        if source_player_id is not None:
+            # Joined on BOTH source and source_player_id -- see the docstring:
+            # the id alone is not unique across sources and would mis-resolve.
+            found = con.execute(
+                "SELECT player_uid FROM player_xref"
+                " WHERE source = ? AND source_player_id = ?",
+                [source, str(source_player_id)],
+            ).fetchone()
+            player_uid = found[0] if found else None
+
+        if player_uid is None:
+            # No xref entry: skip and count. NEVER Registry.get_or_assign --
+            # Phase 1 reads identities and must not create them.
+            skipped += 1
+            continue
+
+        loaded += 1
+        for stat in stat_columns:
+            value = record.get(stat)
+            if value is None:
+                # Absent row, not a zero row. `is None`, deliberately: a real
+                # projected 0.0 is falsy and must still be written.
+                continue
+            rows.append([player_uid, source, season, as_of, stat, float(value)])
+
+    if rows:
+        con.executemany(
+            "INSERT INTO player_projections"
+            " (player_uid, source, season, as_of, stat, value)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            rows,
+        )
+    return loaded, skipped
+
+
+def _pull_one_projection(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    source: str,
+    *,
+    client: httpx.Client,
+    season: int,
+    limiter: RateLimiter,
+    api_key: str | None,
+) -> ProjectionPullResult:
+    """Fetch, convert, snapshot, and load exactly one projection source.
+
+    Raises on failure -- the caller (pull_projections) is what catches
+    per-source, so that catch lives in one place instead of being duplicated in
+    every branch here. Mirrors _pull_one's contract exactly.
+
+    FantasyPros and Sleeper are position-scoped: each returns only the position
+    asked for, so a full board is one request PER POSITION, concatenated into a
+    single frame before the snapshot. That concatenation is what makes the
+    snapshot a complete board rather than six partial ones, and it is why a
+    single position erroring aborts the whole source (the caller records it)
+    instead of quietly snapshotting five-sixths of a board -- fail closed,
+    never a degraded-but-valid-looking result.
+    """
+    if source == "fantasypros":
+        if not api_key:
+            raise ValueError(
+                "fantasypros projections need FANTASYPROS_API_KEY -- set it in .env"
+            )
+        frames = []
+        for position in _FANTASYPROS_POSITIONS:
+            payload, _raw = fantasypros_proj.fetch(
+                client, api_key, season, position, limiter=limiter, con=con
+            )
+            frames.append(fantasypros_proj.to_records(payload))
+        df = pl.concat(frames, how="vertical")
+    elif source == "sleeper":
+        frames = []
+        for position in _SLEEPER_POSITIONS:
+            payload, _raw = sleeper_proj.fetch(
+                client, season, position, limiter=limiter, con=con
+            )
+            frames.append(sleeper_proj.to_records(payload))
+        df = pl.concat(frames, how="vertical")
+    elif source == "espn":
+        # Single request: leaguedefaults/3 returns every position at once,
+        # bounded by `limit`. `season` is a REQUIRED argument to to_records --
+        # the adapter uses it to reject season-total rows carrying a PRIOR
+        # season's seasonId, which would otherwise silently price the board off
+        # last year's projections (see espn_proj's module docstring).
+        payload, _raw = espn_proj.fetch(client, season, limit=_ESPN_LIMIT)
+        df = espn_proj.to_records(payload, season)
+    else:
+        raise ValueError(f"unknown projection source: {source!r}")
+
+    # Snapshot BEFORE loading, and snapshot the adapter's frame as-emitted --
+    # unresolved rows included. Parquet is truth: a row we could not resolve
+    # today may well resolve after the next `identity resolve`, and dropping it
+    # from the snapshot would destroy data the DB cache does not own.
+    meta = snapshot.write_snapshot(
+        cfg, con, source, PROJECTION_ENTITY, df, retention_class="reference"
+    )
+    loaded, skipped = _load_projections(
+        con, df, source=source, season=season, as_of=meta.pulled_at
+    )
+    return ProjectionPullResult(
+        source, loaded, meta.snapshot_id, skipped_unresolved=skipped
+    )
+
+
+def pull_projections(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    *,
+    client: httpx.Client,
+    season: int,
+    limiter: RateLimiter,
+    api_key: str | None = None,
+    sources: list[str] | None = None,
+) -> list[ProjectionPullResult]:
+    """Pull every requested projection source into a snapshot + player_projections.
+
+    One source failing must not abort the others: each is wrapped in its own
+    try/except so a network hiccup on, say, espn still lets sleeper and
+    fantasypros complete. The failure is recorded on the returned
+    ProjectionPullResult (row_count=0, snapshot_id=None, error=str(exc)) rather
+    than raised, so the CLI can print a full per-source summary and exit
+    non-zero only after every source has had its chance to run. Same structure
+    as pull_all, deliberately.
+    """
+    wanted = sources if sources is not None else PROJECTION_SOURCES
+    results: list[ProjectionPullResult] = []
+
+    for source in wanted:
+        try:
+            results.append(
+                _pull_one_projection(
+                    cfg, con, source, client=client, season=season,
+                    limiter=limiter, api_key=api_key,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring
+            results.append(ProjectionPullResult(source, 0, None, error=str(exc)))
+
+    return results
