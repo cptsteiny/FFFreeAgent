@@ -1084,6 +1084,35 @@ class ProjectionPullResult:
     #: the CLI summary and callers can see a source quietly losing rows -- the
     #: usual remedy is "run `ffdraft identity resolve` first".
     skipped_unresolved: int = 0
+    #: Projection rows dropped because (source, source_player_id) repeated an
+    #: EARLIER row's source_player_id -- first occurrence wins, see
+    #: _load_projections. FantasyPros and Sleeper are pulled PER POSITION and
+    #: the frames concatenated, so nothing upstream guarantees a player appears
+    #: under exactly one position. Surfaced here, and deliberately as a
+    #: SEPARATE counter from skipped_unresolved rather than folded into it:
+    #: they are different upstream problems with different remedies (a
+    #: genuinely repeated row versus an id identity resolution has never seen),
+    #: and a reader of the summary needs to tell them apart rather than see one
+    #: opaque number. Exactly mirrors PullResult.skipped_duplicate_id, and
+    #: added as a defaulted field for the same reason -- positional
+    #: construction elsewhere keeps working (docs/DEFERRED.md 6.10).
+    skipped_duplicate_id: int = 0
+
+
+@dataclass(frozen=True)
+class _ProjectionLoadCounts:
+    """What one _load_projections call loaded, and what it dropped and why.
+
+    A small named type rather than a bare tuple, mirroring _SkipCounts above:
+    there are now three numbers, and three positional ints at every call site
+    is exactly how a caller ends up reporting the duplicate count as the
+    unresolved one. See _load_projections for why the two skip causes are
+    never merged.
+    """
+
+    loaded: int = 0
+    skipped_unresolved: int = 0
+    skipped_duplicate_id: int = 0
 
 
 def _load_projections(
@@ -1093,10 +1122,10 @@ def _load_projections(
     source: str,
     season: int,
     as_of: datetime,
-) -> tuple[int, int]:
-    """Load `df` into player_projections. Returns (players_loaded, players_skipped).
+) -> _ProjectionLoadCounts:
+    """Load `df` into player_projections. Returns a _ProjectionLoadCounts.
 
-    Both halves of this function exist to enforce one rule each.
+    Three rules, one per section of this function.
 
     IDENTITIES ARE READ, NEVER ASSIGNED. Each row's (source, source_player_id)
     is looked up in player_xref -- whose PRIMARY KEY is exactly that pair -- to
@@ -1129,6 +1158,28 @@ def _load_projections(
     ESPN omits fumbles -- so collapsing "absent" into "zero" here would price a
     kicker's board off fabricated zeroes.
 
+    A REPEATED source_player_id IS DROPPED, FIRST WINS. FantasyPros and
+    Sleeper are pulled PER POSITION and the six frames are concatenated
+    upstream (see _pull_one_projection), so nothing guarantees a player appears
+    in exactly one position response. A repeated id produces a second row with
+    an identical (player_uid, source, season, as_of, stat) primary key, and
+    without this guard that collides mid-`executemany`. DuckDB's `executemany`
+    is NOT atomic, so the rows inserted before the collision stay committed
+    while pull_projections' per-source `except` records `row_count=0` for that
+    source -- a partially written board that the summary reports as empty, and
+    the worst of both worlds. That partial board would then be aggregated with
+    players before the collision point showing a higher source_count than
+    players after it, with no single signal anything was wrong.
+
+    This mirrors _load_player_attributes' policy exactly, including keeping the
+    FIRST occurrence deliberately (via an explicit `seen` set, not a
+    dict-keyed collapse whose last-write-wins would silently keep the WRONG
+    row) and counting duplicates SEPARATELY from unresolved ids: a repeated row
+    and an unknown id are different upstream problems with different remedies.
+    The dedup runs on source_player_id BEFORE the xref lookup, so a duplicate
+    is reported as a duplicate rather than being double-counted as two
+    resolutions.
+
     Re-running at the same (source, season, as_of) must be a clean replace, not
     a primary-key violation: we delete-then-insert scoped to exactly that
     triple, the same policy _load_player_attributes uses, rather than relying
@@ -1143,9 +1194,24 @@ def _load_projections(
 
     loaded = 0
     skipped = 0
+    skipped_duplicate = 0
     rows: list[list] = []
+    # First-wins dedup, populated in iteration order so the first occurrence of
+    # an id is always the one that passes the `not in` check below. Same shape
+    # as _load_player_attributes' `seen` set, deliberately.
+    seen: set[str] = set()
     for record in df.iter_rows(named=True):
         source_player_id = record.get("source_player_id")
+        if source_player_id is not None:
+            key = str(source_player_id)
+            if key in seen:
+                # A later row repeating an earlier id: drop and count, never
+                # insert -- it would collide on the primary key and abort the
+                # whole source mid-executemany. See the docstring.
+                skipped_duplicate += 1
+                continue
+            seen.add(key)
+
         player_uid = None
         if source_player_id is not None:
             # Joined on BOTH source and source_player_id -- see the docstring:
@@ -1179,7 +1245,11 @@ def _load_projections(
             " VALUES (?, ?, ?, ?, ?, ?)",
             rows,
         )
-    return loaded, skipped
+    return _ProjectionLoadCounts(
+        loaded=loaded,
+        skipped_unresolved=skipped,
+        skipped_duplicate_id=skipped_duplicate,
+    )
 
 
 def _pull_one_projection(
@@ -1255,11 +1325,13 @@ def _pull_one_projection(
         cfg, con, source, PROJECTION_ENTITY, df,
         retention_class="reference", now=as_of,
     )
-    loaded, skipped = _load_projections(
+    counts = _load_projections(
         con, df, source=source, season=season, as_of=as_of
     )
     return ProjectionPullResult(
-        source, loaded, meta.snapshot_id, skipped_unresolved=skipped
+        source, counts.loaded, meta.snapshot_id,
+        skipped_unresolved=counts.skipped_unresolved,
+        skipped_duplicate_id=counts.skipped_duplicate_id,
     )
 
 

@@ -33,8 +33,22 @@ def clean_config_env(monkeypatch):
 
 
 @pytest.fixture
-def cfg(tmp_path: Path) -> Config:
+def cfg(tmp_path: Path, clean_config_env) -> Config:
     """An isolated Config rooted in a temp dir, seeded with the repo's lookup tables.
+
+    Depends on clean_config_env so credential isolation is STRUCTURAL rather
+    than remembered per test. Rooting load_config() at tmp_path stops the repo
+    `.env` from being read, but load_config() still calls
+    os.getenv("FANTASYPROS_API_KEY") unconditionally (ffdraft/config.py), so an
+    ambient shell export otherwise flows straight into cfg.fantasypros_api_key
+    -- and one test handing that Config to an adapter is all it takes to make a
+    real API call during the suite, which has happened before (see
+    clean_config_env's docstring). Every test that takes `cfg` gets the guard
+    whether or not its author thought about credentials.
+
+    This does NOT break tests that deliberately set these vars: clean_config_env
+    clears them during FIXTURE SETUP, while those tests set their values inside
+    the test body (monkeypatch.setenv / os.environ), which runs afterwards.
 
     Only the hand-maintained lookup tables are copied. `player_registry.csv` is
     GENERATED state, and copying it made every test inherit whatever a real

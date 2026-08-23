@@ -2,10 +2,44 @@
 
 A personal fantasy football draft assistant for a single Yahoo Fantasy Sports league.
 
-**Status:** Phase 0 foundations in progress. Tasks 1–11, 16 and 17 are complete and
-reviewed (259 tests). Tasks 12–15 — Yahoo OAuth and league settings — are blocked on a
-Yahoo developer app registration and deliberately left unimplemented rather than stubbed.
-Open work is tracked in [docs/DEFERRED.md](docs/DEFERRED.md).
+**Status:** Phase 0 foundations and Phase 1 (projection ingestion, cross-source ensemble,
+and the ranked CSV cheat sheet) are complete and reviewed (445 tests). Tasks 12–15 — Yahoo
+OAuth and league settings — are blocked on a Yahoo developer app registration and
+deliberately left unimplemented rather than stubbed. Open work and accepted trade-offs are
+tracked in [docs/DEFERRED.md](docs/DEFERRED.md).
+
+
+---
+
+## Usage
+
+The Phase 1 pipeline produces `board.csv`, a ranked cheat sheet priced under this league's
+own scoring rules. Run the steps in order — each one depends on the one before it:
+
+```sh
+ffdraft players pull           # fetch the player universe from every source
+ffdraft identity resolve       # map every source's native ids to one player_uid
+ffdraft projections pull       # fetch season projections (fantasypros, sleeper, espn)
+ffdraft projections ensemble   # aggregate those into a per-stat mean + stddev
+ffdraft board export           # write the ranked cheat sheet to board.csv
+```
+
+`ffdraft doctor` is the preflight: run it first to see what is configured and what is
+missing. Every command prints a per-source summary and exits non-zero on failure rather
+than degrading silently, and each step names the next one when it succeeds.
+
+`projections ensemble` is a separate step rather than a tail on `projections pull` on
+purpose: `pull` isolates per-source failures, so a partial pull still loads rows. Building
+the ensemble automatically there would quietly price the board off the surviving sources
+only, understating thinness on exactly the players whose missing source is the reason to
+distrust them. Both `pull` and `ensemble` are safe to re-run — each replaces its own
+snapshot rather than double-counting.
+
+**Read the declarations on the board.** Every row carries what is *not* modeled
+(`milestone_bonuses_excluded`, `dst_points_allowed_unprojected`, `fg_under_40_unprojected`)
+and a `source_count` showing how many sources actually projected that player. A one-source
+player is a guess, not a consensus. Notably, **no kicker reaches the board** because
+under-40 field goals are unprojected — see [docs/DEFERRED.md](docs/DEFERRED.md) §7.7.
 
 ---
 

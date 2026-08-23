@@ -23,6 +23,7 @@ from ffdraft.data import db, retention
 from ffdraft.data.ratelimit import RateLimiter
 from ffdraft.identity import resolve as rz
 from ffdraft.identity.review import build_review, render_review
+from ffdraft.projections import ensemble
 from ffdraft.scoring import export, rules
 
 app = typer.Typer(help="Fantasy football draft agent -- Phase 0 foundations.")
@@ -295,12 +296,107 @@ def projections_pull() -> None:
                     f" ({r.skipped_unresolved} skipped: no player_xref entry"
                     " -- run `ffdraft identity resolve`)"
                 )
+            if r.skipped_duplicate_id:
+                # A DIFFERENT loss with a DIFFERENT cause, so it gets its own
+                # phrase rather than being folded into the count above:
+                # FantasyPros and Sleeper are pulled per position and the
+                # frames concatenated, so one player appearing under two
+                # positions repeats an id. First occurrence wins (see
+                # pipeline._load_projections); the drop is reported rather
+                # than silent, because the alternative -- a primary-key
+                # collision mid-executemany -- used to abort the whole source
+                # and leave a partial board behind.
+                line += (
+                    f" ({r.skipped_duplicate_id} skipped: duplicate"
+                    " source_player_id -- first occurrence kept)"
+                )
             typer.echo(line)
 
     if failed:
         typer.echo(f"\n{len(failed)} of {len(results)} source(s) failed.")
         raise typer.Exit(1)
     typer.echo(f"\nAll {len(results)} source(s) pulled successfully.")
+    # Name the next step explicitly: the ensemble is a separate command (see
+    # projections_ensemble for why it is not folded in here), and a user who
+    # stops at a successful pull has an empty projection_ensemble and no board.
+    typer.echo("  Next: `ffdraft projections ensemble` to build the ensemble.")
+
+
+@projections_app.command("ensemble")
+def projections_ensemble() -> None:
+    """Aggregate the newest `projections pull` into projection_ensemble.
+
+    THE MISSING LINK between `projections pull` and `board export`.
+    `ensemble.aggregate` previously had no caller outside the test suite, so a
+    user who ran the documented flow got a fully loaded `player_projections`,
+    an empty `projection_ensemble`, and a `board export` that failed while
+    telling them to "build the ensemble first" -- something the CLI offered no
+    way to do. Every unit was correct and the deliverable was unreachable.
+
+    A SEPARATE command rather than an automatic tail on `projections pull`,
+    deliberately. `pull` isolates per-source failures and exits non-zero when
+    any source fails, but the surviving sources rows are still loaded --
+    aggregating automatically there would silently build a consensus board out
+    of a partial pull, and the resulting `source_count` would understate
+    thinness on exactly the players whose missing source is the reason to
+    distrust them. Keeping it separate means the operator sees the pull
+    summary, decides whether a partial pull is acceptable, and then builds. It
+    is also what makes the step re-runnable on its own after a fixed
+    `identity resolve`, without re-pulling the network.
+
+    The snapshot aggregated is the newest `as_of` in player_projections --
+    "what we know right now", matching `board export`'s own newest-snapshot
+    rule. Season travels with that row rather than being re-derived from the
+    calendar, so the ensemble is always built over the pull it names.
+
+    Thin caller: the aggregation itself lives in
+    ffdraft.projections.ensemble.aggregate so it stays reachable by tests
+    without going through CliRunner (docs/DEFERRED.md #3.1).
+    """
+    _cfg, con = _ctx()
+
+    newest = con.execute(
+        "SELECT season, as_of FROM player_projections"
+        " ORDER BY as_of DESC, season DESC LIMIT 1"
+    ).fetchone()
+    if newest is None:
+        # Fail closed, and name the real remedy. Writing an empty-but-valid
+        # ensemble here would be discovered at the draft table.
+        typer.echo(
+            "player_projections is empty -- nothing to aggregate. Run"
+            " `ffdraft projections pull` first."
+        )
+        raise typer.Exit(1)
+    season, as_of = newest
+
+    written = ensemble.aggregate(con, season=season, as_of=as_of)
+    if not written:
+        # aggregate() found the snapshot but produced no rows. Fail closed
+        # rather than reporting a cheerful "wrote 0 rows" that board export
+        # would then trip over with a different message.
+        typer.echo(
+            f"aggregated 0 rows for season={season} as_of={as_of.isoformat()}"
+            " -- nothing to score. Check `ffdraft projections pull` output."
+        )
+        raise typer.Exit(1)
+
+    sources = con.execute(
+        "SELECT count(DISTINCT source) FROM player_projections"
+        " WHERE season = ? AND as_of = ?",
+        [season, as_of],
+    ).fetchone()[0]
+    players = con.execute(
+        "SELECT count(DISTINCT player_uid) FROM projection_ensemble"
+        " WHERE season = ? AND as_of = ?",
+        [season, as_of],
+    ).fetchone()[0]
+
+    typer.echo(
+        f"wrote {written} ensemble row(s) for {players} player(s)"
+        f" over {sources} source(s)"
+        f" (season={season} as_of={as_of.isoformat()})"
+    )
+    typer.echo("  Next: `ffdraft board export` to write the cheat sheet.")
 
 
 @identity_app.command("resolve")
@@ -419,7 +515,8 @@ def board_export(
         # to prevent -- it would be discovered at the draft.
         typer.echo(
             "projection_ensemble is empty -- nothing to score. Run"
-            " `ffdraft projections pull` and build the ensemble first."
+            " `ffdraft projections pull` then `ffdraft projections ensemble`"
+            " first."
         )
         raise typer.Exit(1)
     season, as_of = newest

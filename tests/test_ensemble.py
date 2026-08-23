@@ -148,3 +148,88 @@ def test_no_trimming_occurs_at_small_source_counts(cfg, con):
     mean, source_count = row
     assert mean == pytest.approx(110.0)
     assert source_count == 3
+
+
+def test_source_count_counts_distinct_sources_not_rows(cfg, con):
+    """`source_count` is the honesty signal the whole board rests on -- it is
+    exported as the thinness indicator -- so it must mean what its name says
+    regardless of the primary key's shape.
+
+    `count(*)` gives the right answer today only because player_projections'
+    primary key includes `source`, which structurally forbids two rows for one
+    source at one (season, as_of, stat). That argument is load-bearing and
+    invisible. Here the same source appears twice for one stat; a row count
+    would read 2 (a fabricated two-source consensus) where the truthful answer
+    is 1.
+    """
+    # The duplicate is impossible to insert while the primary key stands --
+    # which is precisely the accident the production code leans on. Relaxing
+    # the constraint here IS the scenario under test: the reviewer's point is
+    # that count(*) is correct only for as long as that PK holds, and nothing
+    # says so. Rebuild the table without it, then insert two rows from one
+    # source.
+    con.execute("DROP TABLE player_projections")
+    con.execute(
+        "CREATE TABLE player_projections (player_uid VARCHAR, source VARCHAR,"
+        " season INTEGER, as_of TIMESTAMP, stat VARCHAR, value DOUBLE)"
+    )
+    _insert(con, "p00010", "fantasypros", "rush_yds", 100.0)
+    _insert(con, "p00010", "fantasypros", "rush_yds", 300.0)
+
+    ensemble.aggregate(con, season=SEASON, as_of=AS_OF)
+
+    row = con.execute(
+        "SELECT source_count FROM projection_ensemble"
+        " WHERE player_uid = 'p00010' AND stat = 'rush_yds'"
+    ).fetchone()
+    assert row is not None
+    # One source projected this stat, however many rows carried it.
+    assert row[0] == 1
+
+
+def test_aggregate_is_idempotent_for_the_same_season_and_as_of(cfg, con):
+    """Re-running for the same (season, as_of) must be a CLEAN REPLACE.
+
+    Every other loader in this codebase (pipeline._load_projections,
+    _load_player_attributes) deletes-then-inserts scoped to its own key so a
+    retried run is a replace, not a primary-key violation. A bare
+    INSERT ... SELECT here means a user who runs `ffdraft projections ensemble`
+    twice -- or retries an interrupted run -- gets an opaque DuckDB
+    ConstraintException instead.
+    """
+    _insert(con, "p00006", "fantasypros", "rush_yds", 100.0)
+    _insert(con, "p00006", "sleeper", "rush_yds", 200.0)
+
+    first = ensemble.aggregate(con, season=SEASON, as_of=AS_OF)
+    second = ensemble.aggregate(con, season=SEASON, as_of=AS_OF)
+
+    assert first == second
+    total = con.execute("SELECT count(*) FROM projection_ensemble").fetchone()[0]
+    assert total == first
+    row = con.execute(
+        "SELECT mean, stddev, source_count FROM projection_ensemble"
+        " WHERE player_uid = 'p00006' AND stat = 'rush_yds'"
+    ).fetchone()
+    assert row == (pytest.approx(150.0), pytest.approx(70.71067811865476), 2)
+
+
+def test_re_aggregating_does_not_disturb_another_as_of(cfg, con):
+    """The delete must be scoped to the exact (season, as_of) being rebuilt --
+    a bare `DELETE FROM projection_ensemble` would silently destroy an earlier
+    pull's ensemble that nobody asked to touch."""
+    other = datetime(2026, 8, 1, tzinfo=timezone.utc)
+    con.execute(
+        "INSERT INTO projection_ensemble (player_uid, season, as_of, stat,"
+        " mean, stddev, source_count) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ["p00007", SEASON, other, "rush_yds", 42.0, None, 1],
+    )
+    _insert(con, "p00008", "fantasypros", "rush_yds", 100.0)
+
+    ensemble.aggregate(con, season=SEASON, as_of=AS_OF)
+    ensemble.aggregate(con, season=SEASON, as_of=AS_OF)
+
+    survivor = con.execute(
+        "SELECT mean FROM projection_ensemble"
+        " WHERE player_uid = 'p00007' AND as_of = ?", [other]
+    ).fetchone()
+    assert survivor is not None and survivor[0] == pytest.approx(42.0)

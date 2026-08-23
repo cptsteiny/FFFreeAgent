@@ -26,6 +26,11 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 #: pins this by advancing the clock past it).
 _SEASON = datetime.now(timezone.utc).year
 
+#: The repo's real league.toml. Absolute: the autouse `in_tmp_root`
+#: fixture chdir's into an isolated temp root, so a relative path here would
+#: resolve against that temp dir and not exist.
+_REPO_LEAGUE_TOML = Path(__file__).resolve().parents[1] / "league.toml"
+
 
 @pytest.fixture(autouse=True)
 def in_tmp_root(cfg, monkeypatch):
@@ -718,3 +723,173 @@ def test_players_pull_summary_survives_a_year_boundary(monkeypatch):
     assert result.exit_code == 0, result.stdout
     for source in ("nflverse", "ffb_ids", "sleeper", "espn", "fantasypros"):
         assert source in result.stdout
+
+
+# --------------------------------------------------------------------------
+# Phase 1 pipeline reachability: projections pull -> ensemble -> board export.
+#
+# These exist because every unit of that chain had passing tests while the
+# chain itself could not be run: `ensemble.aggregate` was called from nothing
+# but tests, no CLI command built the ensemble, and `board export` printed
+# instructions naming a command that did not exist. 423 unit tests reported
+# total health over a pipeline with a missing link. Unit coverage cannot catch
+# that class of gap by construction -- only a test that drives the commands in
+# sequence can.
+# --------------------------------------------------------------------------
+
+
+def _seed_projection_rows(cfg, rows):
+    """Write player_projections rows directly, standing in for a network pull.
+
+    The pull step itself is covered against fixtures elsewhere; what these
+    tests pin is that the CLI can get from loaded projections to a written
+    board using only documented commands.
+    """
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    as_of = datetime(2026, 8, 23, 12, 0, 0)
+    for player_uid, source, stat, value in rows:
+        con.execute(
+            "INSERT INTO player_projections (player_uid, source, season, as_of,"
+            " stat, value) VALUES (?, ?, ?, ?, ?, ?)",
+            [player_uid, source, 2026, as_of, stat, value],
+        )
+    con.close()
+    return as_of
+
+
+def test_projections_ensemble_command_exists_and_builds_the_ensemble(cfg):
+    """The missing link: something in the CLI must actually call
+    ensemble.aggregate, or the ensemble is never built and the Phase 1
+    deliverable cannot be produced at all."""
+    _seed_projection_rows(
+        cfg,
+        [
+            ("p00001", "fantasypros", "rec", 100.0),
+            ("p00001", "sleeper", "rec", 120.0),
+            ("p00002", "espn", "rec", 40.0),
+        ],
+    )
+
+    result = runner.invoke(app, ["projections", "ensemble"])
+
+    assert result.exit_code == 0, result.stdout
+    con = db.connect(cfg)
+    rows = con.execute(
+        "SELECT player_uid, mean, source_count FROM projection_ensemble"
+        " ORDER BY player_uid"
+    ).fetchall()
+    con.close()
+    assert rows == [("p00001", 110.0, 2), ("p00002", 40.0, 1)]
+
+
+def test_projections_ensemble_fails_closed_when_there_is_nothing_to_aggregate(cfg):
+    """An empty player_projections must be a named, non-zero failure -- not a
+    silently written empty-but-valid-looking ensemble."""
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    con.close()
+
+    result = runner.invoke(app, ["projections", "ensemble"])
+
+    assert result.exit_code != 0
+    assert "projections pull" in result.stdout
+
+
+def test_projections_ensemble_can_be_re_run(cfg):
+    """A retried run must be a clean replace, not an opaque DuckDB traceback
+    (see ensemble.aggregate's delete-then-insert)."""
+    _seed_projection_rows(cfg, [("p00001", "fantasypros", "rec", 100.0)])
+
+    first = runner.invoke(app, ["projections", "ensemble"])
+    second = runner.invoke(app, ["projections", "ensemble"])
+
+    assert first.exit_code == 0, first.stdout
+    assert second.exit_code == 0, second.stdout
+    con = db.connect(cfg)
+    total = con.execute("SELECT count(*) FROM projection_ensemble").fetchone()[0]
+    con.close()
+    assert total == 1
+
+
+def test_board_export_is_reachable_after_the_ensemble_command(cfg, tmp_path):
+    """THE end-to-end assertion: loaded projections -> `projections ensemble`
+    -> `board export` produces a real, non-empty ranked CSV using only
+    documented CLI commands."""
+    from ffdraft.identity.registry import Registry, RegistryEntry
+
+    _seed_projection_rows(
+        cfg,
+        [
+            ("p00001", "fantasypros", "rec", 100.0),
+            ("p00001", "sleeper", "rec", 120.0),
+            ("p00002", "espn", "rec", 40.0),
+        ],
+    )
+    Registry(
+        [
+            RegistryEntry("p00001", "PLAYER", "Best Player", position="WR", team_abbr="KC"),
+            RegistryEntry("p00002", "PLAYER", "Other Player", position="WR", team_abbr="SF"),
+        ]
+    ).save(cfg)
+    cfg.league_toml.write_text(
+        _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    ens = runner.invoke(app, ["projections", "ensemble"])
+    assert ens.exit_code == 0, ens.stdout
+
+    out = tmp_path / "board.csv"
+    board = runner.invoke(app, ["board", "export", "--out", str(out)])
+
+    assert board.exit_code == 0, board.stdout
+    import csv as _csv
+
+    with open(out, newline="", encoding="utf-8") as f:
+        rows = list(_csv.reader(f))
+    header, body = rows[0], rows[1:]
+    assert len(body) == 2
+    uid_i = header.index("player_uid")
+    # Ranked: 110.0 mean receptions beats 40.0.
+    assert [row[uid_i] for row in body] == ["p00001", "p00002"]
+
+
+def test_board_export_empty_message_names_a_command_that_exists(cfg):
+    """The failure message must name a REAL remedy. It previously told the
+    user to 'build the ensemble first' with no command that could do so."""
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    con.close()
+    cfg.league_toml.write_text(
+        _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    result = runner.invoke(app, ["board", "export"])
+
+    assert result.exit_code != 0
+    assert "projections ensemble" in result.stdout
+
+    # And that named command must genuinely be registered.
+    assert runner.invoke(app, ["projections", "ensemble", "--help"]).exit_code == 0
+
+
+def test_projections_pull_summary_reports_the_duplicate_id_skip(monkeypatch):
+    """A repeated source_player_id is dropped first-wins by
+    _load_projections; that loss must be visible in the summary a human reads,
+    and worded distinguishably from the unresolved-id skip -- they have
+    different remedies (docs/DEFERRED.md 6.10)."""
+    def _fake_pull_projections(cfg, con, **kwargs):
+        return [
+            pipeline.ProjectionPullResult(
+                "fantasypros", 300, "snap-1",
+                skipped_unresolved=4, skipped_duplicate_id=2,
+            )
+        ]
+
+    monkeypatch.setattr(pipeline, "pull_projections", _fake_pull_projections)
+
+    result = runner.invoke(app, ["projections", "pull"])
+
+    assert result.exit_code == 0, result.stdout
+    assert "4 skipped: no player_xref entry" in result.stdout
+    assert "2 skipped" in result.stdout and "duplicate" in result.stdout.lower()

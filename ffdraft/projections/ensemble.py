@@ -23,6 +23,16 @@ this function must not reintroduce null/zero handling on top of it.
 NULL (not 0.0) whenever `source_count == 1`, because DuckDB's stddev_samp
 already returns NULL for a single-row group. A single observation has no
 dispersion; emitting 0.0 there would falsely claim certainty.
+
+`source_count` is `count(DISTINCT source)`, NOT `count(*)`. A plain row count
+happens to give the same answer today, but only because player_projections'
+primary key includes `source` and so structurally forbids two rows for one
+source at one (season, as_of, stat). That is a sound argument and an invisible
+one: `source_count` is the honesty signal the entire board rests on -- it is
+exported to the cheat sheet as the thinness indicator -- so it must mean what
+its name says under any schema, not by accident of a constraint declared in
+another module. Counting distinct sources costs nothing and cannot inflate a
+one-source projection into a fabricated multi-source consensus.
 """
 from __future__ import annotations
 
@@ -38,7 +48,21 @@ def aggregate(con: duckdb.DuckDBPyConnection, *, season: int, as_of: datetime) -
     over exactly the sources that projected each stat -- no trimming, no
     weighting, no treating a missing source as a zero. Returns the number of
     rows written.
+
+    Re-running for the same (season, as_of) is a CLEAN REPLACE: we
+    delete-then-insert scoped to exactly that pair, the same policy
+    pipeline._load_projections and _load_player_attributes already use for
+    their own keys. Without it a bare INSERT ... SELECT raises a raw DuckDB
+    ConstraintException on the second call, so an interrupted-then-retried run
+    could not simply be re-run and a user invoking `ffdraft projections
+    ensemble` twice got an opaque traceback. The DELETE is scoped to the exact
+    (season, as_of) rather than clearing the table, so rebuilding one pull's
+    ensemble never destroys another pull's.
     """
+    con.execute(
+        "DELETE FROM projection_ensemble WHERE season = ? AND as_of = ?",
+        [season, as_of],
+    )
     cursor = con.execute(
         """
         INSERT INTO projection_ensemble
@@ -50,7 +74,7 @@ def aggregate(con: duckdb.DuckDBPyConnection, *, season: int, as_of: datetime) -
             stat,
             avg(value) AS mean,
             stddev_samp(value) AS stddev,
-            count(*) AS source_count
+            count(DISTINCT source) AS source_count
         FROM player_projections
         WHERE season = ? AND as_of = ?
         GROUP BY player_uid, season, stat

@@ -82,3 +82,24 @@ def test_clean_config_env_fixture_closes_the_real_dotenv_hole(clean_config_env, 
     # Tests using clean_config_env must use a root with no .env (tmp_path
     # alone qualifies, as in every other test in this file).
     assert cfg.fantasypros_api_key == "from-a-real-dotenv-file"
+
+
+def test_cfg_fixture_does_not_inherit_an_ambient_api_key(_ambient_leak, cfg):
+    """The `cfg` fixture -- the one nearly every test in the suite uses -- must
+    not carry an ambient shell credential into Config.
+
+    load_config() roots at tmp_path, which stops the repo `.env` from being
+    read, but it still calls os.getenv("FANTASYPROS_API_KEY") unconditionally
+    (ffdraft/config.py). Without structural isolation an exported shell key
+    flows straight into cfg.fantasypros_api_key, and any test that then passes
+    `cfg` to an adapter makes a REAL API call -- the exact incident
+    clean_config_env's docstring records. Isolation must be structural, not
+    remembered per test, so `cfg` itself depends on clean_config_env.
+
+    _ambient_leak is requested FIRST so its setenv calls execute before the
+    cfg fixture's own setup, exactly as an inherited shell export would be.
+    """
+    assert cfg.fantasypros_api_key is None
+    assert cfg.yahoo_client_id is None
+    assert cfg.yahoo_client_secret is None
+    assert cfg.yahoo_league_id is None

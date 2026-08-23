@@ -80,11 +80,11 @@ def test_unresolved_source_ids_are_skipped_and_counted_never_invented(cfg, con):
         [{"source": "sleeper", "source_player_id": "does-not-exist",
           "player_uid": None, "rush_yds": 100.0}]
     )
-    loaded, skipped = pipeline._load_projections(
+    counts = pipeline._load_projections(
         con, frame, source="sleeper", season=2026, as_of=pipeline._utcnow()
     )
-    assert loaded == 0
-    assert skipped == 1
+    assert counts.loaded == 0
+    assert counts.skipped_unresolved == 1
     # And nothing at all landed -- not even under a placeholder.
     assert con.execute("SELECT count(*) FROM player_projections").fetchone()[0] == 0
 
@@ -97,11 +97,11 @@ def test_null_stats_are_not_written_as_zero_rows(cfg, con):
         [{"source": "sleeper", "source_player_id": "1875", "player_uid": None,
           "rush_yds": 100.0, "pass_yds": None}]
     )
-    loaded, skipped = pipeline._load_projections(
+    counts = pipeline._load_projections(
         con, frame, source="sleeper", season=2026, as_of=pipeline._utcnow()
     )
-    assert loaded == 1
-    assert skipped == 0
+    assert counts.loaded == 1
+    assert counts.skipped_unresolved == 0
 
     n_pass = con.execute(
         "SELECT count(*) FROM player_projections WHERE stat = 'pass_yds'"
@@ -123,10 +123,10 @@ def test_a_projected_zero_is_kept_and_is_distinct_from_an_absent_row(cfg, con):
         [{"source": "fantasypros", "source_player_id": "8000", "player_uid": None,
           "rush_tds": 0.0, "pass_yds": None}]
     )
-    loaded, _ = pipeline._load_projections(
+    counts = pipeline._load_projections(
         con, frame, source="fantasypros", season=2026, as_of=pipeline._utcnow()
     )
-    assert loaded == 1
+    assert counts.loaded == 1
     rows = con.execute(
         "SELECT stat, value FROM player_projections ORDER BY stat"
     ).fetchall()
@@ -143,11 +143,11 @@ def test_resolution_joins_on_source_too_not_just_the_id(cfg, con):
         [{"source": "sleeper", "source_player_id": "1875", "player_uid": None,
           "rush_yds": 50.0}]
     )
-    loaded, skipped = pipeline._load_projections(
+    counts = pipeline._load_projections(
         con, frame, source="sleeper", season=2026, as_of=pipeline._utcnow()
     )
-    assert loaded == 0
-    assert skipped == 1
+    assert counts.loaded == 0
+    assert counts.skipped_unresolved == 1
 
 
 def test_the_registry_is_never_written_by_a_projection_load(cfg, con, monkeypatch):
@@ -165,10 +165,10 @@ def test_the_registry_is_never_written_by_a_projection_load(cfg, con, monkeypatc
         [{"source": "sleeper", "source_player_id": "unknown-id",
           "player_uid": None, "rush_yds": 12.0}]
     )
-    loaded, skipped = pipeline._load_projections(
+    counts = pipeline._load_projections(
         con, frame, source="sleeper", season=2026, as_of=pipeline._utcnow()
     )
-    assert (loaded, skipped) == (0, 1)
+    assert (counts.loaded, counts.skipped_unresolved) == (0, 1)
 
 
 def test_reloading_the_same_source_and_as_of_replaces_rather_than_collides(cfg, con):
@@ -186,10 +186,10 @@ def test_reloading_the_same_source_and_as_of_replaces_rather_than_collides(cfg, 
         [{"source": "sleeper", "source_player_id": "1875", "player_uid": None,
           "rush_yds": 250.0}]
     )
-    loaded, _ = pipeline._load_projections(
+    counts = pipeline._load_projections(
         con, frame2, source="sleeper", season=2026, as_of=as_of
     )
-    assert loaded == 1
+    assert counts.loaded == 1
     rows = con.execute("SELECT stat, value FROM player_projections").fetchall()
     assert rows == [("rush_yds", 250.0)]
 
@@ -350,3 +350,111 @@ def test_the_run_as_of_is_the_one_written_to_every_row(cfg, con, monkeypatch):
         [pipeline.PROJECTION_ENTITY],
     ).fetchall()
     assert [r[0] for r in logged] == stamps
+
+
+def test_a_repeated_source_player_id_is_skipped_first_wins_not_a_crash(cfg, con):
+    """FantasyPros and Sleeper are pulled PER POSITION and the frames are
+    concatenated, so nothing guarantees a player appears under exactly one
+    position. A repeated (source, source_player_id) must be dropped and
+    counted -- first occurrence wins -- exactly as _load_player_attributes
+    already does for the same hazard.
+
+    Without the guard the second row collides on player_projections' primary
+    key mid-executemany. DuckDB's executemany is NOT atomic, so the rows
+    already inserted stay committed while pull_projections' per-source except
+    reports `0 players loaded` for that source: a partially written board that
+    the summary says is empty.
+    """
+    _xref(con, "fantasypros", "12345", "p00001")
+    frame = _frame(
+        [
+            {"source": "fantasypros", "source_player_id": "12345",
+             "player_uid": None, "rush_yds": 100.0},
+            # The SAME id again, as a second position response would carry it.
+            {"source": "fantasypros", "source_player_id": "12345",
+             "player_uid": None, "rush_yds": 900.0},
+        ]
+    )
+
+    counts = pipeline._load_projections(
+        con, frame, source="fantasypros", season=2026, as_of=pipeline._utcnow()
+    )
+
+    assert counts.loaded == 1
+    assert counts.skipped_unresolved == 0
+    assert counts.skipped_duplicate_id == 1
+    # FIRST wins, deliberately -- a last-write-wins collapse would silently
+    # keep the WRONG row.
+    value = con.execute(
+        "SELECT value FROM player_projections WHERE stat = 'rush_yds'"
+    ).fetchall()
+    assert value == [(100.0,)]
+
+
+def test_a_duplicate_id_does_not_abort_the_rest_of_the_source(cfg, con):
+    """The whole point of the dedup: one repeated upstream row must not
+    destroy every other player in the frame. Before the guard this raised a
+    ConstraintException mid-executemany and left an arbitrary committed
+    prefix behind."""
+    _xref(con, "fantasypros", "1", "p00001")
+    _xref(con, "fantasypros", "2", "p00002")
+    _xref(con, "fantasypros", "3", "p00003")
+    frame = _frame(
+        [
+            {"source": "fantasypros", "source_player_id": "1",
+             "player_uid": None, "rush_yds": 10.0},
+            {"source": "fantasypros", "source_player_id": "1",
+             "player_uid": None, "rush_yds": 20.0},
+            {"source": "fantasypros", "source_player_id": "2",
+             "player_uid": None, "rush_yds": 30.0},
+            {"source": "fantasypros", "source_player_id": "3",
+             "player_uid": None, "rush_yds": 40.0},
+        ]
+    )
+
+    counts = pipeline._load_projections(
+        con, frame, source="fantasypros", season=2026, as_of=pipeline._utcnow()
+    )
+
+    assert counts.loaded == 3
+    assert counts.skipped_duplicate_id == 1
+    uids = con.execute(
+        "SELECT player_uid FROM player_projections ORDER BY player_uid"
+    ).fetchall()
+    assert uids == [("p00001",), ("p00002",), ("p00003",)]
+
+
+def test_duplicate_id_count_is_separate_from_unresolved_count(cfg, con):
+    """Two different upstream problems -- a repeated row versus an id identity
+    resolution has never seen -- must not be merged into one opaque number;
+    they have different remedies. Same policy as PullResult's separate
+    skipped_null_id / skipped_duplicate_id counters."""
+    _xref(con, "fantasypros", "1", "p00001")
+    frame = _frame(
+        [
+            {"source": "fantasypros", "source_player_id": "1",
+             "player_uid": None, "rush_yds": 10.0},
+            {"source": "fantasypros", "source_player_id": "1",
+             "player_uid": None, "rush_yds": 20.0},
+            {"source": "fantasypros", "source_player_id": "unknown",
+             "player_uid": None, "rush_yds": 30.0},
+        ]
+    )
+
+    counts = pipeline._load_projections(
+        con, frame, source="fantasypros", season=2026, as_of=pipeline._utcnow()
+    )
+
+    assert counts.loaded == 1
+    assert counts.skipped_duplicate_id == 1
+    assert counts.skipped_unresolved == 1
+
+
+def test_projection_pull_result_carries_the_duplicate_id_count(cfg, con):
+    """Surfaced on the result the same way skipped_unresolved is, so the CLI
+    summary can report it -- a source quietly losing rows is exactly what a
+    summary exists to catch (docs/DEFERRED.md 6.10)."""
+    result = pipeline.ProjectionPullResult(
+        "fantasypros", 5, "snap", skipped_duplicate_id=2
+    )
+    assert result.skipped_duplicate_id == 2
