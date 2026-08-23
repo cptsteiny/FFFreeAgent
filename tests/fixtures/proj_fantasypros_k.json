@@ -1,0 +1,203 @@
+{
+ "season": "2026",
+ "week": "0",
+ "count": "44",
+ "positions": "K",
+ "scoring": "STD",
+ "players": [
+  {
+   "fpid": 26068,
+   "mflid": 16414,
+   "name": "Brandon Aubrey",
+   "position_id": "K",
+   "team_id": "DAL",
+   "filename": "brandon-aubrey.php",
+   "stats": {
+    "points": 153.03,
+    "points_ppr": 153.03,
+    "points_half": 153.03,
+    "fga": 39.55,
+    "fg": 35.16,
+    "xpt": 47.55
+   }
+  },
+  {
+   "fpid": 14003,
+   "mflid": 12437,
+   "name": "Jason Myers",
+   "position_id": "K",
+   "team_id": "SEA",
+   "filename": "jason-myers.php",
+   "stats": {
+    "points": 150.41,
+    "points_ppr": 150.41,
+    "points_half": 150.41,
+    "fga": 39.96,
+    "fg": 34.7,
+    "xpt": 46.32
+   }
+  },
+  {
+   "fpid": 15756,
+   "mflid": 12860,
+   "name": "Ka'imi Fairbairn",
+   "position_id": "K",
+   "team_id": "HOU",
+   "filename": "kaimi-fairbairn.php",
+   "stats": {
+    "points": 144.06,
+    "points_ppr": 144.06,
+    "points_half": 144.06,
+    "fga": 40.46,
+    "fg": 36.3,
+    "xpt": 35.16
+   }
+  },
+  {
+   "fpid": 23901,
+   "mflid": 15979,
+   "name": "Cameron Dicker",
+   "position_id": "K",
+   "team_id": "LAC",
+   "filename": "cameron-dicker.php",
+   "stats": {
+    "points": 143.72,
+    "points_ppr": 143.72,
+    "points_half": 143.72,
+    "fga": 38.27,
+    "fg": 34.65,
+    "xpt": 39.77
+   }
+  },
+  {
+   "fpid": 26638,
+   "mflid": 16843,
+   "name": "Harrison Mevis",
+   "position_id": "K",
+   "team_id": "LAR",
+   "filename": "harrison-mevis.php",
+   "stats": {
+    "points": 136.88,
+    "points_ppr": 136.88,
+    "points_half": 136.88,
+    "fga": 30.15,
+    "fg": 27.32,
+    "xpt": 54.93
+   }
+  },
+  {
+   "fpid": 26075,
+   "mflid": 16846,
+   "name": "Jake Bates",
+   "position_id": "K",
+   "team_id": "DET",
+   "filename": "jake-bates.php",
+   "stats": {
+    "points": 135.86,
+    "points_ppr": 135.86,
+    "points_half": 135.86,
+    "fga": 33.81,
+    "fg": 28.28,
+    "xpt": 51.03
+   }
+  },
+  {
+   "fpid": 25533,
+   "mflid": 16444,
+   "name": "Blake Grupe",
+   "position_id": "K",
+   "team_id": "IND",
+   "filename": "blake-grupe.php",
+   "stats": {
+    "points": 133.44,
+    "points_ppr": 133.44,
+    "points_half": 133.44,
+    "fga": 36.48,
+    "fg": 30.18,
+    "xpt": 42.89
+   }
+  },
+  {
+   "fpid": 13731,
+   "mflid": 11945,
+   "name": "Cairo Santos",
+   "position_id": "K",
+   "team_id": "CHI",
+   "filename": "cairo-santos.php",
+   "stats": {
+    "points": 133.31,
+    "points_ppr": 133.31,
+    "points_half": 133.31,
+    "fga": 34.49,
+    "fg": 29.99,
+    "xpt": 43.34
+   }
+  },
+  {
+   "fpid": 19058,
+   "mflid": 14717,
+   "name": "Chase McLaughlin",
+   "position_id": "K",
+   "team_id": "TB",
+   "filename": "chase-mclaughlin.php",
+   "stats": {
+    "points": 132.86,
+    "points_ppr": 132.86,
+    "points_half": 132.86,
+    "fga": 36.49,
+    "fg": 31.52,
+    "xpt": 38.29
+   }
+  },
+  {
+   "fpid": 17575,
+   "mflid": 13719,
+   "name": "Eddy Pineiro",
+   "position_id": "K",
+   "team_id": "SF",
+   "filename": "eddy-pineiro.php",
+   "stats": {
+    "points": 132.62,
+    "points_ppr": 132.62,
+    "points_half": 132.62,
+    "fga": 34.69,
+    "fg": 31.04,
+    "xpt": 39.5
+   }
+  },
+  {
+   "fpid": 27534,
+   "mflid": 17222,
+   "name": "Tyler Loop",
+   "position_id": "K",
+   "team_id": "BAL",
+   "filename": "tyler-loop.php",
+   "stats": {
+    "points": 132.05,
+    "points_ppr": 132.05,
+    "points_half": 132.05,
+    "fga": 32.48,
+    "fg": 28.43,
+    "xpt": 46.77
+   }
+  },
+  {
+   "fpid": 16712,
+   "mflid": 13354,
+   "name": "Harrison Butker",
+   "position_id": "K",
+   "team_id": "KC",
+   "filename": "harrison-butker.php",
+   "stats": {
+    "points": 131.94,
+    "points_ppr": 131.94,
+    "points_half": 131.94,
+    "fga": 36.56,
+    "fg": 31.28,
+    "xpt": 38.11
+   }
+  }
+ ],
+ "public_api_limited": true,
+ "tier": "premium"
+}
