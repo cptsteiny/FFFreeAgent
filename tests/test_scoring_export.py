@@ -166,6 +166,59 @@ def test_every_row_declares_that_milestone_bonuses_are_excluded(cfg, con, r, tmp
         assert row[dst_i].strip() != ""
 
 
+def test_every_kicker_row_declares_the_under_40_fg_gap(cfg, con, r, tmp_path):
+    """No source splits FG makes under 40 yards into fg_0_19/20_29/30_39, so
+    those tiers are left null rather than invented -- and under-40 makes are
+    a kicker's most common scoring play in this league. A human must be able
+    to learn, from the CSV alone, why a kicker looks weak or is missing
+    entirely from the board."""
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _insert(con, "p00002", "fgm_40_49", 10.0, 1.0, 2)
+    _seed_registry(
+        cfg,
+        [
+            RegistryEntry("p00001", "PLAYER", "A Receiver", position="WR", team_abbr="KC"),
+            RegistryEntry("p00002", "PLAYER", "A Kicker", position="K", team_abbr="SF"),
+        ],
+    )
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg)
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    assert "fg_under_40_unprojected" in header
+    fg_i = header.index("fg_under_40_unprojected")
+    uid_i = header.index("player_uid")
+
+    by_uid = {row[uid_i]: row for row in body}
+    k_value = by_uid["p00002"][fg_i].strip()
+    assert k_value.lower().startswith("true"), k_value
+    assert "under-40" in k_value.lower() or "under 40" in k_value.lower(), k_value
+    assert "underrated" in k_value.lower(), k_value
+    assert "absent" in k_value.lower() or "missing" in k_value.lower(), k_value
+
+
+def test_non_kicker_rows_declare_fg_gap_not_applicable(cfg, con, r, tmp_path):
+    """Mirrors the DST convention: a column that only applies to one position
+    must say so on rows it does not apply to, not just leave them blank."""
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _seed_registry(
+        cfg,
+        [
+            RegistryEntry("p00001", "PLAYER", "A Receiver", position="WR", team_abbr="KC"),
+        ],
+    )
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg)
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    fg_i = header.index("fg_under_40_unprojected")
+    assert body[0][fg_i].strip() == "n/a (not a K)"
+
+
 def test_source_count_is_exported_so_thin_projections_are_visible(cfg, con, r, tmp_path):
     """A one-source player must not look identical to a three-source consensus."""
     # Same points for both, so ONLY source_count distinguishes them.

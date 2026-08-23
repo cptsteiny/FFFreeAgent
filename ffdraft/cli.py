@@ -444,8 +444,10 @@ def board_export(
     )
     typer.echo(
         "  NOTE: milestone bonuses are NOT modeled (underrates high-volume"
-        " RB/WR); DST points-allowed is unprojected (underrates DSTs)."
-        " Both are declared on every row."
+        " RB/WR); DST points-allowed is unprojected (underrates DSTs);"
+        " under-40 FG makes are unprojected (underrates kickers, who may be"
+        " absent from the board entirely). All three are declared on every"
+        " row."
     )
 
 

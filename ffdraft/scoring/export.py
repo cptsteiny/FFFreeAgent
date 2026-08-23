@@ -68,9 +68,9 @@ WHAT THE COLUMNS MEAN
     approximated -- see the DST declaration below, which is the honest
     surface for that gap.
 
-TWO DECLARED OMISSIONS, ON EVERY ROW
-------------------------------------
-Both are emitted per-row, not as a file header comment, because the first
+THREE DECLARED OMISSIONS, ON EVERY ROW
+---------------------------------------
+All three are emitted per-row, not as a file header comment, because the first
 thing anyone does with a cheat sheet is open it in a spreadsheet and re-sort
 it -- which destroys a header and leaves the caveats behind.
 
@@ -91,6 +91,18 @@ it -- which destroys a header and leaves the caveats behind.
     null and declared. This league scores that tier 10/7/3/1/0/-1/-3, so
     every DST on this board is systematically UNDERRATED by roughly a full
     tier's worth of points.
+
+`fg_under_40_unprojected`
+    No source projects field goals made from under 40 yards as separate
+    distance tiers. ESPN emits one combined under-40 bucket, Sleeper emits
+    only `fgm_40_49` and `fgm_50p`, and FantasyPros emits only an aggregate.
+    Per an explicit user decision, `fg_0_19` / `fg_20_29` / `fg_30_39` are
+    left null rather than splitting an aggregate -- splitting invents data.
+    Under-40 makes are worth 3.0 points each in this league and are a
+    kicker's most common scoring play, so every kicker on this board is
+    systematically UNDERRATED, and low-volume kickers can fall BELOW the
+    board cutoff entirely -- a required roster position can be absent from
+    the cheat sheet with no other visible signal why.
 
 FAIL CLOSED
 -----------
@@ -128,13 +140,19 @@ COLUMNS: tuple[str, ...] = (
     "stat_count",
     "milestone_bonuses_excluded",
     "dst_points_allowed_unprojected",
+    "fg_under_40_unprojected",
 )
 
-#: Constant text of the two per-row declarations. Wording lives here rather
+#: Constant text of the three per-row declarations. Wording lives here rather
 #: than inline so the artifact cannot say two different things on two rows.
 _MILESTONE_DECLARATION = "TRUE: per-game yardage milestone bonuses not modeled"
 _DST_PA_DECLARATION = "TRUE: def_pa unprojected, DSTs underrated"
 _DST_PA_NOT_APPLICABLE = "n/a (not a DST)"
+_FG_UNDER_40_DECLARATION = (
+    "TRUE: under-40 FG makes unprojected, kickers underrated and may be"
+    " absent from the board entirely"
+)
+_FG_UNDER_40_NOT_APPLICABLE = "n/a (not a K)"
 
 #: The tiered stats. Scored by lookup table, not a per-unit rate, so they
 #: cannot contribute to the linear points-level dispersion. Mirrors
@@ -249,6 +267,7 @@ def write_cheat_sheet(
             entry = reg.by_uid[uid]
             stddev_points = _points_stddev(stats_by_uid.get(uid, []), r)
             is_dst = entry.kind == "DST"
+            is_k = entry.position == "K"
             writer.writerow(
                 [
                     rank,
@@ -263,6 +282,7 @@ def write_cheat_sheet(
                     rec["stat_source_count"],
                     _MILESTONE_DECLARATION,
                     _DST_PA_DECLARATION if is_dst else _DST_PA_NOT_APPLICABLE,
+                    _FG_UNDER_40_DECLARATION if is_k else _FG_UNDER_40_NOT_APPLICABLE,
                 ]
             )
             written += 1
