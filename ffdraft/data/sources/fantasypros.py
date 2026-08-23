@@ -27,6 +27,17 @@ never an alias of `rank_ecr` (a different metric). Following the Task 8
 `espn.to_records(payload, pro_teams)` precedent, the players payload is a
 REQUIRED second argument to `rankings_to_adp`, not optional: an optional
 lookup that silently defaults produces wrong-but-unflagged data.
+
+THE 0 SENTINEL (verified live 2026-08-23). FantasyPros writes a literal `0`
+into `rank_adp_ppr` to mean "undrafted" -- 48 of 513 players in the live
+snapshot, every one of them deep bench (ECR 309-418). It is a sentinel, not
+pick zero, and it MUST become None: `draft_relevant_ids` sorts ADP
+ASCENDING, so a stored 0.0 sorts ahead of the #1 overall pick and all 48
+undrafted players took the first 48 slots of the "top 180 by ADP", pushing
+48 genuinely draftable players out of the pool. This is the project's
+"null is not zero" rule at a source boundary, and the same rule as Sleeper's
+999 sentinel wearing a different value. A valid ADP is strictly positive;
+any non-positive or unparseable value is None for the same reason.
 """
 from __future__ import annotations
 
@@ -137,14 +148,32 @@ def players_to_records(payload) -> pl.DataFrame:
     return pl.DataFrame(rows, schema=schema).select(SEED_COLUMNS)
 
 
+def _adp_value(v) -> float | None:
+    """`rank_adp_ppr` as a real draft position, or None.
+
+    FantasyPros writes a literal `0` into `rank_adp_ppr` to mean "undrafted"
+    -- see the module docstring. A valid ADP is strictly positive, so 0 (and
+    any other non-positive or unparseable value) becomes None here and
+    nowhere else, so there is a single place this rule can be got wrong.
+    """
+    value = _as_float(v)
+    if value is None or value <= 0.0:
+        return None
+    return value
+
+
 def _adp_by_player_id(players_payload) -> dict[str, float | None]:
-    """{player_id (str) -> rank_adp_ppr (float or None)} from /nfl/players."""
+    """{player_id (str) -> rank_adp_ppr (float or None)} from /nfl/players.
+
+    A 0 in the payload is FantasyPros' undrafted sentinel and arrives here as
+    None, never as 0.0 -- see `_adp_value`.
+    """
     lookup: dict[str, float | None] = {}
     for p in _entries(players_payload):
         pid = p.get("player_id")
         if pid is None:
             continue
-        lookup[str(pid)] = _as_float(p.get("rank_adp_ppr"))
+        lookup[str(pid)] = _adp_value(p.get("rank_adp_ppr"))
     return lookup
 
 
@@ -157,6 +186,8 @@ def rankings_to_adp(rankings_payload, players_payload) -> pl.DataFrame:
     KEPT with a null `adp` rather than dropped or defaulted: dropping would
     silently shrink draft-relevance counts with no signal, and inventing a
     value would violate the project's fail-closed stance on missing joins.
+    A row whose `rank_adp_ppr` is FantasyPros' `0` "undrafted" sentinel is
+    kept on the same terms -- present, with a null `adp`, never 0.0.
     """
     adp_lookup = _adp_by_player_id(players_payload)
 

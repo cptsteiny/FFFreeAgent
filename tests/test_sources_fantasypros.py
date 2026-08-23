@@ -226,3 +226,97 @@ def test_draft_relevant_ids_real_fixture_smoke(fixtures_dir):
     assert len(ids) >= 50
     kdst_ids = set(adp.filter(pl.col("position").is_in(["K", "DST"]))["fantasypros_id"].to_list())
     assert kdst_ids.issubset(ids)
+
+
+# --- FantasyPros ADP "0" undrafted sentinel -------------------------------
+#
+# FantasyPros writes a literal 0 into rank_adp_ppr to mean "undrafted". It is
+# a sentinel, not pick zero: stored as 0.0 it sorts AHEAD of the #1 overall
+# pick in draft_relevant_ids' ascending sort, so deep-bench players displace
+# genuinely draftable ones out of the pool. Same concept as Sleeper's 999,
+# different sentinel value. "Null is not zero."
+
+
+def _fp_payloads(entries):
+    """(rankings_payload, players_payload) from (id, name, rank_adp_ppr) triples.
+
+    A `rank_adp_ppr` of `...` (Ellipsis) omits the players-payload row entirely,
+    exercising the no-join path.
+    """
+    rankings, players = [], []
+    for pid, name, adp in entries:
+        rankings.append(
+            {
+                "player_id": pid,
+                "player_name": name,
+                "player_position_id": "RB",
+                "player_team_id": "SF",
+                "rank_ecr": 100,
+                "tier": 9,
+            }
+        )
+        if adp is not Ellipsis:
+            players.append(
+                {
+                    "player_id": pid,
+                    "player_name": name,
+                    "position_id": "RB",
+                    "team_id": "SF",
+                    "rank_adp_ppr": adp,
+                }
+            )
+    return {"players": rankings}, {"players": players}
+
+
+def test_rankings_to_adp_zero_is_undrafted_not_pick_zero():
+    """An ADP of 0 means undrafted -> None, and the row is KEPT, not dropped."""
+    rankings, players = _fp_payloads([(1, "Zero Adp", 0)])
+    out = fp.rankings_to_adp(rankings, players)
+    assert out.height == 1, "the row must be kept, never dropped"
+    assert out["adp"][0] is None, "0 is FantasyPros' undrafted sentinel, not pick zero"
+
+
+def test_rankings_to_adp_keeps_genuine_positive_adp():
+    rankings, players = _fp_payloads([(1, "Real Adp", 12.5)])
+    out = fp.rankings_to_adp(rankings, players)
+    assert out["adp"][0] == 12.5
+
+
+def test_rankings_to_adp_non_positive_and_unparseable_are_null():
+    """A valid ADP is strictly positive; anything else is null, never a value."""
+    rankings, players = _fp_payloads(
+        [(1, "Neg", -3), (2, "Junk", "n/a"), (3, "Absent", None), (4, "Good", 4.0)]
+    )
+    out = fp.rankings_to_adp(rankings, players)
+    got = dict(zip(out["fantasypros_id"].to_list(), out["adp"].to_list()))
+    assert got == {"1": None, "2": None, "3": None, "4": 4.0}
+
+
+def test_rankings_to_adp_missing_from_players_payload_still_null():
+    """Existing behavior preserved: no join match -> kept with null adp."""
+    rankings, players = _fp_payloads([(1, "No Join", ...), (2, "Joined", 7.0)])
+    out = fp.rankings_to_adp(rankings, players)
+    got = dict(zip(out["fantasypros_id"].to_list(), out["adp"].to_list()))
+    assert got == {"1": None, "2": 7.0}
+
+
+def test_draft_relevant_ids_excludes_zero_adp_undrafted_players():
+    """The user-visible harm: a 0.0 ADP sorts ahead of the #1 overall pick.
+
+    Before the fix, `undrafted` took the single n=3 slot ahead of every real
+    ADP; after it, the three genuine top picks are the pool.
+    """
+    rankings, players = _fp_payloads(
+        [
+            (10, "Undrafted One", 0),
+            (11, "Undrafted Two", 0),
+            (1, "Top Pick", 1.2),
+            (2, "Second Pick", 2.4),
+            (3, "Third Pick", 3.6),
+            (4, "Fourth Pick", 4.8),
+        ]
+    )
+    adp = fp.rankings_to_adp(rankings, players)
+    ids = fp.draft_relevant_ids(adp, n=3)
+    assert ids == {"1", "2", "3"}
+    assert "10" not in ids and "11" not in ids
