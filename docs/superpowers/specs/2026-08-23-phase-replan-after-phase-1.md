@@ -78,6 +78,22 @@ builds `distribution` for uncertainty and never mentions milestone bonuses. That
 the plan, and it is a one-line change to close: make milestone bonuses an explicit consumer and
 an exit criterion of that module.
 
+> **SUPERSEDED 2026-08-23, same day, by measurement.** The claim above — that milestone bonuses
+> need `distribution` because they are "the same computation" — is **wrong**, and the Phase 2
+> design does not follow it. Fitting realized bonuses against season totals on 2023–24 nflverse
+> weekly data gives **r = 0.97 with a residual SD of 1.41 bonus points**. Season total predicts
+> the bonus directly; no per-game distribution is required. Phase 2 therefore models milestone
+> bonuses with an empirical regression, and builds `distribution` for **uncertainty only**.
+>
+> This also weakens one argument in §3 below ("no interim phase" partly because bonuses need
+> `distribution` machinery). That conclusion still holds on its other grounds — the remaining
+> gaps are small, concentrated on last-round positions, and 13 days is not enough to justify a
+> new phase boundary — but the dependency argument no longer applies.
+>
+> The concentration effect the section describes is **real but second-order**: at equal rushing
+> yardage, Kyren Williams realized 19 bonus points where Derrick Henry realized 15. That is a
+> 4-point difference against a ~20-point effect, which is why the regression captures most of it.
+
 **A measurement that de-risks this considerably:** I estimated the bonuses under per-game
 coefficients of variation from 0.40 to 0.70. Magnitude moved (Lamar Jackson 16.6 → 21.8) but
 **ordering barely did — 17 of the top 20 players were the same at both extremes.** So Phase 2
@@ -191,7 +207,7 @@ already triangulate well.
 
 | Change | Where | Why |
 |---|---|---|
-| Milestone bonuses become an explicit `distribution` deliverable and exit criterion | Phase 2 | Same computation; currently unmentioned |
+| ~~Milestone bonuses become an explicit `distribution` deliverable~~ **Milestone bonuses become an explicit deliverable, modeled by empirical regression** (see the superseded note in §3) | Phase 2 | Highest-impact gap; r=0.97 from season totals, so `distribution` is not required |
 | Add `ret_yds` research spike | Phase 2 research | Unknown magnitude, touches skill positions |
 | Split Phase 3 into 3a (no Yahoo) and 3b (Yahoo sync) | Phase 3 | Blocked dependency must not gate draft day |
 | Add live-data invariant checks as a phase-exit requirement | §7 Testing / all phases | Caught every real defect; tests caught none |
