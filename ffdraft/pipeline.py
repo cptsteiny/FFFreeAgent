@@ -1447,8 +1447,11 @@ class HistoricalPullResult:
     row_count: int
     snapshot_id: str | None
     error: str | None = None
-    #: Rows dropped because (source='nflverse', source_player_id) had no
-    #: player_xref entry. Fail-closed, mirroring ProjectionPullResult.
+    #: Rows dropped because nflverse's source_player_id (its GSIS id, format
+    #: "00-00XXXXX") had no matching `gsis_id` in the registry CSV
+    #: (Registry.load(cfg).entries). NOT a player_xref lookup: nflverse is a
+    #: seed-only source (see _SEED_SOURCES) and player_xref has zero rows for
+    #: it by design. Fail-closed, mirroring ProjectionPullResult.
     #: skipped_unresolved exactly: Phase 2 READS the registry and must never
     #: assign a uid. Surfaced here so the CLI summary shows a season quietly
     #: losing rows, with the remedy named -- run `ffdraft identity resolve`.
@@ -1456,6 +1459,7 @@ class HistoricalPullResult:
 
 
 def _load_historical(
+    cfg: Config,
     con: duckdb.DuckDBPyConnection,
     df: pl.DataFrame,
     *,
@@ -1463,24 +1467,30 @@ def _load_historical(
 ) -> tuple[int, int]:
     """Load `df` into historical_stats. Returns (loaded, skipped_unresolved).
 
-    IDENTITIES ARE READ, NEVER ASSIGNED. Each row's source_player_id is looked
-    up against player_xref on (source='nflverse', source_player_id) -- the
-    exact pair the table's PRIMARY KEY is built on -- to get a real registry
-    player_uid. A row whose id has no xref entry is SKIPPED and COUNTED, never
-    loaded under a placeholder or an invented uid. Mirrors
-    _load_projections' policy exactly: the registry is append-only and Phase 2
-    only ever reads it.
+    IDENTITIES ARE READ, NEVER ASSIGNED. nflverse is a SEED-ONLY source (see
+    _SEED_SOURCES' docstring): it is consumed as a crosswalk during Unit 2's
+    resolve pass and never gets its own player_xref rows, so a
+    `player_xref WHERE source = 'nflverse'` lookup returns zero rows, always
+    -- that is not a bug in the xref table, it is nflverse's design. What
+    nflverse's source_player_id actually IS, though, is the player's GSIS id
+    (format "00-00XXXXX"), and the registry carries that same id on each
+    entry as `gsis_id` (seeded in from nflverse/dynastyprocess during
+    Unit 2's resolve). So resolution here goes through the registry CSV via
+    `Registry.load(cfg)`, keyed on gsis_id, not through player_xref. A row
+    whose id has no matching registry entry is SKIPPED and COUNTED, never
+    loaded under a placeholder or an invented uid -- the registry is
+    append-only and Phase 2 only ever reads it (never Registry.get_or_assign).
 
-    The xref lookup is loaded ONCE into a dict rather than queried per row.
+    The registry is loaded ONCE into a dict rather than looked up per row.
     `to_records` fans one native player-week row out into up to ~14 long-format
     stat rows, so a full season is a quarter-million-plus rows here (measured:
-    ~272,000 for a real 2024 pull) -- a per-row `con.execute(SELECT ...)`
-    round-trip at that scale takes minutes and pegs a CPU core the whole time,
-    even though every one of those rows performs the identical lookup against
-    a source_player_id set numbering in the thousands. One query building an
-    in-memory dict, then a plain dict lookup per row, is the same fail-closed
-    behavior (still skip-and-count on a miss) at a cost proportional to the
-    xref table's size instead of the input frame's.
+    ~272,000 for a real 2024 pull) -- a per-row lookup at that scale takes
+    minutes and pegs a CPU core the whole time, even though every one of those
+    rows performs the identical lookup against a gsis_id set numbering in the
+    thousands. One `Registry.load` building an in-memory dict, then a plain
+    dict lookup per row, is the same fail-closed behavior (still skip-and-count
+    on a miss) at a cost proportional to the registry's size instead of the
+    input frame's.
 
     Re-running at the same season must be a clean replace, not a primary-key
     violation: delete-then-insert scoped to exactly that season, same policy
@@ -1488,13 +1498,8 @@ def _load_historical(
     """
     con.execute("DELETE FROM historical_stats WHERE season = ?", [season])
 
-    xref = {
-        row[0]: row[1]
-        for row in con.execute(
-            "SELECT source_player_id, player_uid FROM player_xref"
-            " WHERE source = 'nflverse'"
-        ).fetchall()
-    }
+    registry = Registry.load(cfg)
+    gsis_to_uid = {e.gsis_id: e.player_uid for e in registry.entries if e.gsis_id}
 
     loaded = 0
     skipped = 0
@@ -1502,12 +1507,14 @@ def _load_historical(
     for record in df.iter_rows(named=True):
         source_player_id = record["source_player_id"]
         player_uid = (
-            xref.get(str(source_player_id)) if source_player_id is not None else None
+            gsis_to_uid.get(str(source_player_id))
+            if source_player_id is not None else None
         )
 
         if player_uid is None:
-            # No xref entry: skip and count. NEVER Registry.get_or_assign --
-            # Phase 2 reads identities and must not create them.
+            # No registry entry carries this gsis_id: skip and count. NEVER
+            # Registry.get_or_assign -- Phase 2 reads identities and must not
+            # create them.
             skipped += 1
             continue
 
@@ -1559,7 +1566,7 @@ def _pull_one_historical_season(
         cfg, con, "nflverse", HISTORICAL_ENTITY, df,
         retention_class="reference",
     )
-    loaded, skipped = _load_historical(con, df, season=season)
+    loaded, skipped = _load_historical(cfg, con, df, season=season)
     return HistoricalPullResult(
         season, loaded, meta.snapshot_id, skipped_unresolved=skipped
     )

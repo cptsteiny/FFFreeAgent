@@ -415,10 +415,11 @@ def history_pull(
     isolation) lives in ffdraft.pipeline.pull_historical so it is reachable by
     tests without going through CliRunner (docs/DEFERRED.md #3.1).
 
-    This command READS player_xref -- it never assigns a player_uid. Run
-    `ffdraft players pull` and `ffdraft identity resolve` first, or every
-    historical row will land in the skipped-unresolved count with nothing
-    loaded.
+    This command READS the registry CSV (via Registry.load), resolving each
+    row's nflverse id against RegistryEntry.gsis_id -- it never assigns a
+    player_uid. Run `ffdraft players pull` and `ffdraft identity resolve`
+    first, or every historical row will land in the skipped-unresolved count
+    with nothing loaded.
     """
     cfg, con = _ctx()
     seasons = season if season else None
