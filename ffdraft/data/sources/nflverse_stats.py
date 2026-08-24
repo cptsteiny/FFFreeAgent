@@ -20,7 +20,9 @@ import polars as pl
 STATS_URL = ("https://github.com/nflverse/nflverse-data/releases/download/"
              "stats_player/stats_player_week_{season}.parquet")
 
-HISTORICAL_COLUMNS: list[str] = ["player_uid", "season", "week", "stat", "value"]
+HISTORICAL_COLUMNS: list[str] = [
+    "player_uid", "source_player_id", "season", "week", "stat", "value",
+]
 
 #: A real regular season yields ~5,000-19,000 player-week rows. Anything far
 #: below that means the release moved or the filter is wrong.
@@ -79,6 +81,7 @@ def to_records(payload: pl.DataFrame, season: int) -> pl.DataFrame:
     rows: list[dict] = []
     for row in df.iter_rows(named=True):
         week = row["week"]
+        source_player_id = row["player_id"]
 
         for native_key, canonical_key in _DIRECT_MAP.items():
             if native_key not in row:
@@ -88,6 +91,7 @@ def to_records(payload: pl.DataFrame, season: int) -> pl.DataFrame:
                 continue
             rows.append({
                 "player_uid": None,
+                "source_player_id": source_player_id,
                 "season": season,
                 "week": week,
                 "stat": canonical_key,
@@ -100,6 +104,7 @@ def to_records(payload: pl.DataFrame, season: int) -> pl.DataFrame:
                 continue
             rows.append({
                 "player_uid": None,
+                "source_player_id": source_player_id,
                 "season": season,
                 "week": week,
                 "stat": canonical_key,
@@ -109,7 +114,8 @@ def to_records(payload: pl.DataFrame, season: int) -> pl.DataFrame:
     if not rows:
         return pl.DataFrame(
             schema={
-                "player_uid": pl.Utf8, "season": pl.Int64, "week": pl.Int64,
+                "player_uid": pl.Utf8, "source_player_id": pl.Utf8,
+                "season": pl.Int64, "week": pl.Int64,
                 "stat": pl.Utf8, "value": pl.Float64,
             }
         ).select(HISTORICAL_COLUMNS)
