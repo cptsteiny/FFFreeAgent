@@ -100,6 +100,36 @@ CREATE TABLE IF NOT EXISTS projection_ensemble (
   mean DOUBLE, stddev DOUBLE, source_count INTEGER,
   PRIMARY KEY (player_uid, season, as_of, stat)
 );
+
+-- Phase 2. Historical actuals, long format, same shape and same absent-row
+-- rule as player_projections above -- a stat a player did not record that
+-- week is an ABSENT ROW, never a 0.0. Keyed by (season, week), not
+-- (season, as_of): history does not change after the fact the way a
+-- projection source's belief does, so no as_of is needed or wanted here.
+-- player_uid is ALWAYS a real registry uid: rows whose nflverse
+-- source_player_id has no player_xref entry are skipped and counted upstream
+-- (see pipeline._load_historical), never loaded under a placeholder. Phase 2
+-- reads the registry; it never assigns.
+CREATE TABLE IF NOT EXISTS historical_stats (
+  player_uid VARCHAR, season INTEGER, week INTEGER,
+  stat VARCHAR, value DOUBLE,
+  PRIMARY KEY (player_uid, season, week, stat)
+);
+
+CREATE TABLE IF NOT EXISTS player_value (
+  player_uid VARCHAR, season INTEGER, as_of TIMESTAMP,
+  baseline_strategy VARCHAR, points DOUBLE, milestone_points DOUBLE,
+  ret_yds_points DOUBLE, vor DOUBLE, dispersion DOUBLE,
+  adjusted_vor DOUBLE, tier INTEGER, uncertainty DOUBLE, source_count INTEGER,
+  PRIMARY KEY (player_uid, season, as_of, baseline_strategy)
+);
+
+CREATE TABLE IF NOT EXISTS backtest_results (
+  run_id VARCHAR, season INTEGER, draft_slot INTEGER, strategy VARCHAR,
+  lambda_early DOUBLE, lambda_late DOUBLE, roster_points DOUBLE,
+  seed INTEGER, ran_at TIMESTAMP,
+  PRIMARY KEY (run_id, season, draft_slot, strategy, lambda_early, lambda_late)
+);
 """
 
 

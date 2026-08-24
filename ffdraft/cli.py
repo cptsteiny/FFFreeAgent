@@ -34,6 +34,7 @@ projections_app = typer.Typer(help="Player projection pulls.")
 identity_app = typer.Typer(help="Player identity resolution.")
 board_app = typer.Typer(help="The draft board / cheat sheet.")
 data_app = typer.Typer(help="Snapshot and retention management.")
+history_app = typer.Typer(help="Historical actuals pulls.")
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(league_app, name="league")
@@ -42,6 +43,7 @@ app.add_typer(projections_app, name="projections")
 app.add_typer(identity_app, name="identity")
 app.add_typer(board_app, name="board")
 app.add_typer(data_app, name="data")
+app.add_typer(history_app, name="history")
 
 #: Message shown for any command that needs Tasks 12-15 (Yahoo auth / league pull),
 #: which are not implemented yet -- blocked on a Yahoo developer credential.
@@ -397,6 +399,61 @@ def projections_ensemble() -> None:
         f" (season={season} as_of={as_of.isoformat()})"
     )
     typer.echo("  Next: `ffdraft board export` to write the cheat sheet.")
+
+
+@history_app.command("pull")
+def history_pull(
+    season: list[int] = typer.Option(
+        None, "--season",
+        help="Season(s) to pull. Repeatable. Defaults to 2022-2025.",
+    ),
+) -> None:
+    """Pull nflverse weekly actuals into a snapshot + historical_stats.
+
+    Thin caller: all the real work (fetch/validate/to_records per season,
+    writing snapshots, the read-only identity join, per-season failure
+    isolation) lives in ffdraft.pipeline.pull_historical so it is reachable by
+    tests without going through CliRunner (docs/DEFERRED.md #3.1).
+
+    This command READS player_xref -- it never assigns a player_uid. Run
+    `ffdraft players pull` and `ffdraft identity resolve` first, or every
+    historical row will land in the skipped-unresolved count with nothing
+    loaded.
+    """
+    cfg, con = _ctx()
+    seasons = season if season else None
+
+    # follow_redirects=True: nflverse's release assets 302 from
+    # github.com/.../releases/download/... to a signed
+    # release-assets.githubusercontent.com URL. httpx defaults to NOT
+    # following redirects, which otherwise surfaces as a bare
+    # "302 Found" HTTPStatusError with no data pulled at all.
+    with httpx.Client(follow_redirects=True) as client:
+        results = pipeline.pull_historical(cfg, con, client=client, seasons=seasons)
+
+    failed = [r for r in results if r.error is not None]
+    for r in results:
+        if r.error is not None:
+            typer.echo(f"  {r.season} FAILED: {r.error}")
+        else:
+            line = f"  {r.season} {r.row_count} rows -> snapshot {r.snapshot_id}"
+            if r.skipped_unresolved:
+                # Fail-closed rows: a source id with no player_xref entry is
+                # skipped rather than loaded under an invented uid (see
+                # pipeline._load_historical). Surfaced here so a season
+                # quietly losing rows shows up in the summary a human reads,
+                # with the actual remedy named.
+                line += (
+                    f" ({r.skipped_unresolved} skipped: no player_xref entry"
+                    " -- run `ffdraft identity resolve`)"
+                )
+            typer.echo(line)
+
+    if failed:
+        typer.echo(f"\n{len(failed)} of {len(results)} season(s) failed.")
+        raise typer.Exit(1)
+    typer.echo(f"\nAll {len(results)} season(s) pulled successfully.")
+    typer.echo("  Next: `ffdraft board value` to compute positional value.")
 
 
 @identity_app.command("resolve")

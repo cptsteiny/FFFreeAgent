@@ -26,7 +26,7 @@ import polars as pl
 from ffdraft.config import Config
 from ffdraft.data import snapshot
 from ffdraft.data.ratelimit import RateLimiter
-from ffdraft.data.sources import espn, fantasypros, ffb_ids, nflverse, sleeper
+from ffdraft.data.sources import espn, fantasypros, ffb_ids, nflverse, nflverse_stats, sleeper
 from ffdraft.identity import resolve as rz
 from ffdraft.identity.normalize import load_aliases
 from ffdraft.identity.registry import Registry, seed_dst_entries
@@ -1420,5 +1420,178 @@ def pull_projections(
             )
         except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring
             results.append(ProjectionPullResult(source, 0, None, error=str(exc)))
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# `ffdraft history pull` -- Phase 2. Pulls nflverse weekly actuals into a
+# snapshot + historical_stats, resolving identities READ-ONLY, exactly like
+# pull_projections above.
+# ---------------------------------------------------------------------------
+
+#: Snapshot entity for every historical pull, distinct from the player
+#: universe's "players" entity and from "projections" -- keeps a
+#: newest-snapshot lookup from ever confusing this frame for either.
+HISTORICAL_ENTITY = "historical_stats"
+
+#: Seasons pulled by default when the CLI is given none explicitly. nflverse's
+#: `stats_player_week_{season}.parquet` releases cover 2022-2025 on the
+#: current path (see nflverse_stats' module docstring).
+DEFAULT_HISTORICAL_SEASONS = (2022, 2023, 2024, 2025)
+
+
+@dataclass(frozen=True)
+class HistoricalPullResult:
+    season: int
+    row_count: int
+    snapshot_id: str | None
+    error: str | None = None
+    #: Rows dropped because (source='nflverse', source_player_id) had no
+    #: player_xref entry. Fail-closed, mirroring ProjectionPullResult.
+    #: skipped_unresolved exactly: Phase 2 READS the registry and must never
+    #: assign a uid. Surfaced here so the CLI summary shows a season quietly
+    #: losing rows, with the remedy named -- run `ffdraft identity resolve`.
+    skipped_unresolved: int = 0
+
+
+def _load_historical(
+    con: duckdb.DuckDBPyConnection,
+    df: pl.DataFrame,
+    *,
+    season: int,
+) -> tuple[int, int]:
+    """Load `df` into historical_stats. Returns (loaded, skipped_unresolved).
+
+    IDENTITIES ARE READ, NEVER ASSIGNED. Each row's source_player_id is looked
+    up against player_xref on (source='nflverse', source_player_id) -- the
+    exact pair the table's PRIMARY KEY is built on -- to get a real registry
+    player_uid. A row whose id has no xref entry is SKIPPED and COUNTED, never
+    loaded under a placeholder or an invented uid. Mirrors
+    _load_projections' policy exactly: the registry is append-only and Phase 2
+    only ever reads it.
+
+    The xref lookup is loaded ONCE into a dict rather than queried per row.
+    `to_records` fans one native player-week row out into up to ~14 long-format
+    stat rows, so a full season is a quarter-million-plus rows here (measured:
+    ~272,000 for a real 2024 pull) -- a per-row `con.execute(SELECT ...)`
+    round-trip at that scale takes minutes and pegs a CPU core the whole time,
+    even though every one of those rows performs the identical lookup against
+    a source_player_id set numbering in the thousands. One query building an
+    in-memory dict, then a plain dict lookup per row, is the same fail-closed
+    behavior (still skip-and-count on a miss) at a cost proportional to the
+    xref table's size instead of the input frame's.
+
+    Re-running at the same season must be a clean replace, not a primary-key
+    violation: delete-then-insert scoped to exactly that season, same policy
+    _load_projections uses for (source, season, as_of).
+    """
+    con.execute("DELETE FROM historical_stats WHERE season = ?", [season])
+
+    xref = {
+        row[0]: row[1]
+        for row in con.execute(
+            "SELECT source_player_id, player_uid FROM player_xref"
+            " WHERE source = 'nflverse'"
+        ).fetchall()
+    }
+
+    loaded = 0
+    skipped = 0
+    rows: list[list] = []
+    for record in df.iter_rows(named=True):
+        source_player_id = record["source_player_id"]
+        player_uid = (
+            xref.get(str(source_player_id)) if source_player_id is not None else None
+        )
+
+        if player_uid is None:
+            # No xref entry: skip and count. NEVER Registry.get_or_assign --
+            # Phase 2 reads identities and must not create them.
+            skipped += 1
+            continue
+
+        loaded += 1
+        rows.append([
+            player_uid, record["season"], record["week"],
+            record["stat"], record["value"],
+        ])
+
+    if rows:
+        con.executemany(
+            "INSERT INTO historical_stats (player_uid, season, week, stat, value)"
+            " VALUES (?, ?, ?, ?, ?)",
+            rows,
+        )
+    return loaded, skipped
+
+
+def _pull_one_historical_season(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    season: int,
+    *,
+    client: httpx.Client,
+) -> HistoricalPullResult:
+    """Fetch, validate, convert, snapshot, and load exactly one season.
+
+    Raises on failure -- the caller (pull_historical) is what catches
+    per-season, so that catch lives in one place instead of being duplicated
+    here. Mirrors _pull_one_projection's contract exactly.
+
+    `validate_season` runs before loading so a moved release path raises
+    rather than silently loading a thin season into the DB.
+    """
+    # _raw (the raw parquet response bytes) is discarded here, matching every
+    # other call site in this module (e.g. _pull_one_projection): the `raw=`
+    # sidecar snapshot.write_snapshot accepts is for a raw JSON API response,
+    # and no existing pull passes it -- the converted long-format `df` below
+    # is what write_snapshot persists as the parquet of record.
+    payload, _raw = nflverse_stats.fetch(client, season)
+    nflverse_stats.validate_season(payload, season)
+    df = nflverse_stats.to_records(payload, season)
+
+    # Snapshot BEFORE loading, and snapshot the adapter's frame as-emitted --
+    # unresolved rows included. Parquet is truth: a row we cannot resolve
+    # today may resolve after the next `identity resolve`, and dropping it
+    # from the snapshot would destroy data the DB cache does not own.
+    meta = snapshot.write_snapshot(
+        cfg, con, "nflverse", HISTORICAL_ENTITY, df,
+        retention_class="reference",
+    )
+    loaded, skipped = _load_historical(con, df, season=season)
+    return HistoricalPullResult(
+        season, loaded, meta.snapshot_id, skipped_unresolved=skipped
+    )
+
+
+def pull_historical(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    *,
+    client: httpx.Client,
+    seasons: list[int] | None = None,
+) -> list[HistoricalPullResult]:
+    """Pull every requested season of nflverse weekly actuals into a snapshot
+    + historical_stats.
+
+    One season failing must not abort the others: each is wrapped in its own
+    try/except so a moved release path or a network hiccup on one season
+    still lets the rest complete. The failure is recorded on the returned
+    HistoricalPullResult (row_count=0, snapshot_id=None, error=str(exc))
+    rather than raised, so the CLI can print a full per-season summary and
+    exit non-zero only after every season has had its chance to run. Same
+    structure as pull_projections, deliberately.
+    """
+    wanted = seasons if seasons is not None else list(DEFAULT_HISTORICAL_SEASONS)
+    results: list[HistoricalPullResult] = []
+
+    for season in wanted:
+        try:
+            results.append(
+                _pull_one_historical_season(cfg, con, season, client=client)
+            )
+        except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring
+            results.append(HistoricalPullResult(season, 0, None, error=str(exc)))
 
     return results
