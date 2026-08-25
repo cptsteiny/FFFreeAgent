@@ -92,34 +92,46 @@ def _thresholds_cleared(value: float, thresholds: tuple[int, ...]) -> int:
     return sum(1 for t in thresholds if value >= t)
 
 
-def realized_bonus(weekly: pl.DataFrame, group: str) -> dict[str, float]:
-    """Sum, per player_uid, the milestone bonus actually realized across weeks.
+def realized_bonus(weekly: pl.DataFrame, group: str) -> dict[tuple[str, int], float]:
+    """Sum, per (player_uid, season), the milestone bonus actually realized
+    across that season's weeks.
 
     `weekly` is long format (player_uid, season, week, stat, value) already
     filtered to the stat rows relevant to this group's caller. Only rows
     whose `stat` matches this group's canonical stat are used, so a caller
     may pass a frame that mixes stats.
+
+    The unit of observation is the PLAYER-SEASON, not the bare player:
+    milestone bonuses accrue per game WITHIN a season, so two seasons for
+    the same player must sum separately, never pooled together.
     """
     thresholds = types.MILESTONE_THRESHOLDS[group]
     stat = _GROUP_STAT[group]
 
     rows = weekly.filter(pl.col("stat") == stat)
-    out: dict[str, float] = {}
-    for uid, value in zip(rows["player_uid"], rows["value"]):
+    out: dict[tuple[str, int], float] = {}
+    for uid, season, value in zip(rows["player_uid"], rows["season"], rows["value"]):
         if value is None:
             continue
-        out[uid] = out.get(uid, 0.0) + _thresholds_cleared(value, thresholds)
+        key = (uid, season)
+        out[key] = out.get(key, 0.0) + _thresholds_cleared(value, thresholds)
     return out
 
 
-def _season_totals(weekly: pl.DataFrame, stat: str) -> dict[str, float]:
-    """Sum, per player_uid, the season total for `stat` (nulls skipped)."""
+def _season_totals(weekly: pl.DataFrame, stat: str) -> dict[tuple[str, int], float]:
+    """Sum, per (player_uid, season), the season total for `stat` (nulls
+    skipped). Keyed on the pair -- NOT the bare player_uid -- so a player's
+    two seasons remain two distinct player-season observations rather than
+    collapsing into one pooled total."""
     rows = weekly.filter(pl.col("stat") == stat)
     totals = (
-        rows.group_by("player_uid")
+        rows.group_by(["player_uid", "season"])
         .agg(pl.col("value").sum().alias("total"))
     )
-    return dict(zip(totals["player_uid"], totals["total"]))
+    return {
+        (uid, season): total
+        for uid, season, total in zip(totals["player_uid"], totals["season"], totals["total"])
+    }
 
 
 def _ols(xs: list[float], ys: list[float]) -> tuple[float, float, float]:
@@ -147,24 +159,31 @@ def _ols(xs: list[float], ys: list[float]) -> tuple[float, float, float]:
     return slope, intercept, residual_sd
 
 
-def _fit_one(totals: dict[str, float], bonuses: dict[str, float], uids: list[str],
-             *, group: str) -> tuple[float, float, float]:
-    """Run `_ols` for one (group, subset-of-uids) fit, gated on distinct
-    player count. Raises ValueError mentioning "insufficient" when fewer
-    than `_MIN_PLAYER_SEASONS` distinct players are available -- see
-    `_MIN_PLAYER_SEASONS` docstring for why this is a player count, not a
-    weekly-row count.
+def _fit_one(totals: dict[tuple[str, int], float], bonuses: dict[tuple[str, int], float],
+             keys: list[tuple[str, int]], *, group: str) -> tuple[float, float, float]:
+    """Run `_ols` for one (group, subset-of-player-seasons) fit, gated on
+    distinct player-season count. Raises ValueError mentioning
+    "insufficient" when fewer than `_MIN_PLAYER_SEASONS` distinct
+    player-seasons are available -- see `_MIN_PLAYER_SEASONS` docstring for
+    why this is a player-season count, not a weekly-row count.
+
+    NOTE: `keys` are (player_uid, season) pairs, so this now counts distinct
+    PLAYER-SEASONS, which is more permissive than distinct players (the
+    same player contributes one key per season). That is correct and
+    intended -- n is the number of regression observations, and each
+    season is its own observation -- do NOT "fix" this back to counting
+    bare player_uids.
     """
-    n_players = len(uids)
-    if n_players < _MIN_PLAYER_SEASONS:
+    n_player_seasons = len(keys)
+    if n_player_seasons < _MIN_PLAYER_SEASONS:
         raise ValueError(
             f"insufficient data to fit milestone model for group "
-            f"{group!r}: {n_players} distinct player-seasons, need at "
-            f"least {_MIN_PLAYER_SEASONS}"
+            f"{group!r}: {n_player_seasons} distinct player-seasons, need "
+            f"at least {_MIN_PLAYER_SEASONS}"
         )
 
-    xs = [totals[u] for u in uids]
-    ys = [bonuses.get(u, 0.0) for u in uids]
+    xs = [totals[k] for k in keys]
+    ys = [bonuses.get(k, 0.0) for k in keys]
     return _ols(xs, ys)
 
 
@@ -224,23 +243,32 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.Mileston
         totals = _season_totals(historical, stat)
         bonuses = realized_bonus(historical, group)
 
-        # Every player who has a season total for this stat is a
-        # player-season observation; a player with no bonus weeks realized
-        # zero bonus (not "no data" -- they were observed and scored 0).
-        all_uids = sorted(totals.keys())
+        # Every (player_uid, season) pair that has a season total for this
+        # stat is a player-season observation; a player-season with no
+        # bonus weeks realized zero bonus (not "no data" -- it was observed
+        # and scored 0). Keys are (player_uid, season) pairs, NEVER bare
+        # uids -- two seasons for the same player are two observations.
+        all_keys = sorted(totals.keys())
 
         # FITTING population only (see MIN_FIT_YARDS): a player-season under
         # this season-total floor does not get to pull the regression line.
         # This does not affect `apply` -- prediction still runs on every
         # player at every volume, using whatever line the qualifying
         # population above produces.
-        qualifying_uids = [u for u in all_uids if totals[u] >= MIN_FIT_YARDS]
+        qualifying_keys = [k for k in all_keys if totals[k] >= MIN_FIT_YARDS]
 
         if has_position:
+            # Position doesn't vary by season, so this lookup stays keyed
+            # on the bare uid -- only the totals/bonuses/fit keys need the
+            # (uid, season) pair.
             uid_position = dict(zip(stat_rows["player_uid"], stat_rows["position"]))
-            positions = sorted({uid_position[u] for u in qualifying_uids if u in uid_position})
+            positions = sorted({
+                uid_position[u] for (u, _season) in qualifying_keys if u in uid_position
+            })
             for position in positions:
-                pos_uids = [u for u in qualifying_uids if uid_position.get(u) == position]
+                pos_keys = [
+                    k for k in qualifying_keys if uid_position.get(k[0]) == position
+                ]
                 # A position too thin to fit on its own is exactly the case
                 # the ALL fallback exists for -- skip it silently rather
                 # than raising, so one sparse position doesn't block every
@@ -250,9 +278,9 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.Mileston
                 # for the group". Thresholding can push a position below
                 # the floor even though it had enough RAW player-seasons --
                 # that is correct fail-closed behaviour, handled identically.
-                if len(pos_uids) < _MIN_PLAYER_SEASONS:
+                if len(pos_keys) < _MIN_PLAYER_SEASONS:
                     continue
-                slope, intercept, resid_sd = _fit_one(totals, bonuses, pos_uids, group=group)
+                slope, intercept, resid_sd = _fit_one(totals, bonuses, pos_keys, group=group)
                 key = (group, position)
                 coefficients[key] = (slope, intercept)
                 residual_sd[key] = resid_sd
@@ -263,7 +291,7 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.Mileston
         # one fit every caller depends on, so it alone fails closed (via
         # `_fit_one`'s own guard) rather than fabricate a fit no one asked
         # for.
-        slope, intercept, resid_sd = _fit_one(totals, bonuses, qualifying_uids, group=group)
+        slope, intercept, resid_sd = _fit_one(totals, bonuses, qualifying_keys, group=group)
         key = (group, "ALL")
         coefficients[key] = (slope, intercept)
         residual_sd[key] = resid_sd

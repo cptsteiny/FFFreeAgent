@@ -19,7 +19,7 @@ def test_realized_bonus_counts_each_threshold_cleared():
     all three -> 3. This league's increments are 1/1/1."""
     weekly = _weekly("p1", "rush_yds", [120, 160, 10])
     got = milestone.realized_bonus(weekly, "rushing")
-    assert got["p1"] == 2 + 3 + 0
+    assert got[("p1", 2024)] == 2 + 3 + 0
 
 
 def test_fit_recovers_the_measured_rushing_relationship():
@@ -69,7 +69,7 @@ def test_passing_uses_its_own_thresholds():
     assert types.MILESTONE_THRESHOLDS["passing"] == (200, 300, 400)
     weekly = _weekly("p1", "pass_yds", [250, 350, 100])
     got = milestone.realized_bonus(weekly, "passing")
-    assert got["p1"] == 1 + 2 + 0
+    assert got[("p1", 2024)] == 1 + 2 + 0
 
 
 def test_a_null_yardage_contributes_nothing_and_does_not_raise():
@@ -256,6 +256,123 @@ def test_apply_still_predicts_a_bonus_for_a_sub_threshold_player():
     # The sub-threshold player never contributed to the fit (only 5
     # high-volume + 50 zero-yardage player-seasons did), yet still gets a
     # real prediction from that fitted line -- not a skipped/null bonus.
+
+
+def test_season_totals_keys_by_player_and_season_not_player_alone():
+    """A player with two 800-yard seasons must yield TWO 800-yard
+    player-season totals, never a single pooled 1600-yard total. Grouping
+    by player_uid alone (the bug) collapses them into one point and
+    silently changes the shape of the regression's input population."""
+    weekly = pl.concat([
+        _weekly("p1", "rush_yds", [800.0 / 17] * 17, season=2023),
+        _weekly("p1", "rush_yds", [800.0 / 17] * 17, season=2024),
+    ])
+    totals = milestone._season_totals(weekly, "rush_yds")
+    assert totals[("p1", 2023)] == pytest.approx(800.0, abs=1e-6)
+    assert totals[("p1", 2024)] == pytest.approx(800.0, abs=1e-6)
+    assert ("p1", 2023) in totals and ("p1", 2024) in totals
+    # Must NOT have collapsed to a single 1600-yard entry under the bare uid.
+    assert "p1" not in totals
+    assert len(totals) == 2
+
+
+def test_realized_bonus_keys_by_player_and_season_not_player_alone():
+    """Same defect, same fix, for realized_bonus: a player's two seasons'
+    weekly bonuses must sum WITHIN each season, never pooled across both."""
+    weekly = pl.concat([
+        _weekly("p1", "rush_yds", [120, 10], season=2023),  # 2 + 0 = 2
+        _weekly("p1", "rush_yds", [160, 10], season=2024),  # 3 + 0 = 3
+    ])
+    got = milestone.realized_bonus(weekly, "rushing")
+    assert got[("p1", 2023)] == 2
+    assert got[("p1", 2024)] == 3
+    assert "p1" not in got
+    assert len(got) == 2
+
+
+def test_fit_treats_each_player_season_as_a_separate_observation():
+    """Discriminating regression test: a player with TWO 800-yard seasons
+    must contribute TWO (800, bonus) observations to the fit, not one
+    pooled (1600, bonus*2) observation. If `fit` pools by player_uid
+    alone, the population this fit sees is fundamentally different in
+    shape (half as many points, each roughly double the x-value) and
+    produces a different slope than fitting per-(uid, season).
+
+    This mirrors the controller's measured shapes: pooling drags the
+    fitted line toward the flatter POOLED-per-uid numbers instead of the
+    correct PER-(uid, season) numbers (e.g. rushing RB: pooled slope
+    0.01471 vs per-season slope 0.01654 on real data). We assert the
+    slope computed by `fit` matches a hand-computed OLS over the
+    per-(uid, season) observations, which it can only do if it treats
+    each season as a separate observation.
+    """
+    # Five distinct player-seasons at increasing volume (clears both the
+    # >=200 MIN_FIT_YARDS floor and the _MIN_PLAYER_SEASONS=4 gate), PLUS
+    # one player who repeats a season: p0's 2023 and 2024 are each their
+    # own 400-yard player-season, not a pooled 800.
+    totals_and_seasons = [
+        ("p0", 2023, 400), ("p0", 2024, 400),
+        ("p1", 2024, 800), ("p2", 2024, 1200), ("p3", 2024, 1600),
+    ]
+    rows = [
+        _weekly(uid, "rush_yds", [total / 17] * 17, season=season)
+        for uid, season, total in totals_and_seasons
+    ]
+    hist = pl.concat(rows)
+
+    model = milestone.fit(hist, seasons=(2023, 2024))
+    slope, intercept = model.coefficients[("rushing", "ALL")]
+
+    # Hand-computed expected fit: one (x, y) pair per PLAYER-SEASON.
+    thresholds = types.MILESTONE_THRESHOLDS["rushing"]
+    xs, ys = [], []
+    for uid, season, total in totals_and_seasons:
+        per_game = total / 17
+        bonus = 17 * milestone._thresholds_cleared(per_game, thresholds)
+        xs.append(float(total))
+        ys.append(float(bonus))
+    exp_slope, exp_intercept, _ = milestone._ols(xs, ys)
+
+    assert slope == pytest.approx(exp_slope, abs=1e-9)
+    assert intercept == pytest.approx(exp_intercept, abs=1e-9)
+
+    # And discriminating against the BUGGY pooled-by-uid behaviour: if p0's
+    # two seasons were wrongly merged into one 800-yard/uid point, the fit
+    # would only see 4 observations (p0 pooled, p1, p2, p3) instead of 5,
+    # and the resulting slope would differ from the correct one computed
+    # above by more than float noise.
+    pooled_xs = [400.0 + 400.0, 800.0, 1200.0, 1600.0]
+    per_game_p0 = 400.0 / 17
+    pooled_bonus_p0 = 2 * 17 * milestone._thresholds_cleared(per_game_p0, thresholds)
+    pooled_ys = [
+        pooled_bonus_p0,
+        17 * milestone._thresholds_cleared(800.0 / 17, thresholds),
+        17 * milestone._thresholds_cleared(1200.0 / 17, thresholds),
+        17 * milestone._thresholds_cleared(1600.0 / 17, thresholds),
+    ]
+    buggy_slope, _, _ = milestone._ols(pooled_xs, [float(y) for y in pooled_ys])
+    assert slope != pytest.approx(buggy_slope, abs=1e-6)
+
+
+def test_fit_position_lookup_resolves_correctly_across_seasons():
+    """A player who changes... no, stays the SAME position across two
+    seasons must still resolve correctly once the totals/bonus keys become
+    (uid, season) pairs -- the position lookup must not break or silently
+    drop the position-specific fit when the key is a pair instead of a
+    bare uid."""
+    rows = []
+    for i, total in enumerate([400, 800, 1200, 1600]):
+        for season in (2023, 2024):
+            w = _weekly(f"rb{i}", "rush_yds", [total / 17] * 17, season=season)
+            rows.append(w.with_columns(pl.lit("RB").alias("position")))
+    hist = pl.concat(rows)
+
+    model = milestone.fit(hist, seasons=(2023, 2024))
+
+    assert ("rushing", "RB") in model.coefficients
+    assert ("rushing", "ALL") in model.coefficients
+    # 4 players x 2 seasons = 8 player-season observations feeding the fit.
+    assert model.residual_sd[("rushing", "RB")] >= 0.0
 
 
 def test_fit_skips_a_position_left_too_thin_by_the_threshold_ALL_still_fits():
