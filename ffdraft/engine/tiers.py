@@ -23,8 +23,11 @@ zero -- a missing valuation is not the same as replacement-level value.
 """
 from __future__ import annotations
 
+import warnings
+
 import numpy as np
 import polars as pl
+from sklearn.exceptions import ConvergenceWarning
 from sklearn.mixture import GaussianMixture
 
 
@@ -95,17 +98,25 @@ def _fit_best_tiers(
 
     best_bic = None
     best_model = None
-    for n_components in range(lower, upper + 1):
-        model = GaussianMixture(
-            n_components=n_components,
-            random_state=seed,
-            reg_covar=1e-6,
-        )
-        model.fit(x)
-        bic = model.bic(x)
-        if best_bic is None or bic < best_bic:
-            best_bic = bic
-            best_model = model
+    # A position whose VOR values are tightly bunched (kickers, deep bench)
+    # has fewer distinct clusters than the candidate n_components, and sklearn
+    # warns once per candidate. That is expected here -- BIC still selects
+    # correctly and the output stays contiguous -- but unsuppressed it prints
+    # sklearn internals to the operator's terminal on every board refresh.
+    # Scoped to the fit loop so genuine warnings elsewhere still surface.
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        for n_components in range(lower, upper + 1):
+            model = GaussianMixture(
+                n_components=n_components,
+                random_state=seed,
+                reg_covar=1e-6,
+            )
+            model.fit(x)
+            bic = model.bic(x)
+            if best_bic is None or bic < best_bic:
+                best_bic = bic
+                best_model = model
 
     raw_labels = best_model.predict(x)
 
