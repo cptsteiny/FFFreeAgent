@@ -1139,6 +1139,17 @@ class ProjectionPullResult:
     #: added as a defaulted field for the same reason -- positional
     #: construction elsewhere keeps working (docs/DEFERRED.md 6.10).
     skipped_duplicate_id: int = 0
+    #: Set when the projections half of a pull succeeded but the ADP fetch or
+    #: its snapshot failed. Currently written only by the backtest pull
+    #: (_pull_one_backtest_season), the only projection path that also fetches
+    #: ADP. Deliberately NOT folded into `error`, for exactly the reason
+    #: PullResult.adp_error is not: `error` means "this unit produced nothing
+    #: usable" and drives the CLI's non-zero exit, whereas an ADP outage leaves
+    #: the projections snapshot and every loaded row intact. Conflating them
+    #: would throw away a good season over an unrelated endpoint, and would
+    #: also mark a season failed that a reader can plainly see loaded rows.
+    #: Defaulted so positional construction elsewhere keeps working.
+    adp_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1422,6 +1433,151 @@ def pull_projections(
             )
         except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring
             results.append(ProjectionPullResult(source, 0, None, error=str(exc)))
+
+    return results
+
+
+# ---------------------------------------------------------------------------
+# `ffdraft backtest pull` -- Phase 2, Task 11. Pulls FantasyPros PRESEASON
+# projections and ADP for the historical seasons, so the backtest has the
+# inputs a drafter would actually have had at the time.
+# ---------------------------------------------------------------------------
+
+#: Seasons the backtest pulls FantasyPros projections + ADP for. Spec 1.2
+#: verified all four are available upstream.
+#:
+#: DELIBERATELY SEPARATE from DEFAULT_HISTORICAL_SEASONS, which happens to hold
+#: the same four seasons today. That one bounds the nflverse ACTUALS pull; this
+#: one bounds the FantasyPros PROJECTIONS pull. They are different upstreams
+#: with independent coverage, and either can gain or lose a season without the
+#: other -- aliasing them would turn one upstream's availability change into a
+#: silent, unrelated change in the other's range.
+BACKTEST_SEASONS = (2022, 2023, 2024, 2025)
+
+
+def _pull_one_backtest_season(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    *,
+    client: httpx.Client,
+    season: int,
+    limiter: RateLimiter,
+    api_key: str | None,
+    as_of: datetime,
+) -> ProjectionPullResult:
+    """Fetch, snapshot, and load ONE historical season's projections + ADP.
+
+    `as_of` is REQUIRED, keyword-only and undefaulted, for exactly the reason
+    _pull_one_projection's is: it identifies the PULL, not a source or a
+    position within it. See pull_projections' docstring for what a per-source
+    timestamp cost the ensemble.
+
+    Raises on projection failure -- pull_backtest_data catches per SEASON, so
+    that catch lives in one place. Mirrors _pull_one_projection's contract.
+
+    ADP is fetched in its own try/except, mirroring _pull_one's `adp_error`: a
+    rankings-endpoint outage must not cost a projections snapshot that already
+    succeeded. Reported on the result, never silent.
+    """
+    if not api_key:
+        raise ValueError(
+            "backtest pull needs FANTASYPROS_API_KEY -- set it in .env"
+        )
+
+    # Position-scoped, concatenated before the snapshot -- one position erroring
+    # aborts the whole SEASON (recorded by the caller) rather than quietly
+    # snapshotting a partial board. Fail closed, same as _pull_one_projection.
+    frames = []
+    for position in _FANTASYPROS_POSITIONS:
+        payload, _raw = fantasypros_proj.fetch(
+            client, api_key, season, position, limiter=limiter, con=con
+        )
+        frames.append(fantasypros_proj.to_records(payload))
+    df = pl.concat(frames, how="vertical")
+
+    meta = snapshot.write_snapshot(
+        cfg, con, "fantasypros", PROJECTION_ENTITY, df,
+        retention_class="reference", now=as_of,
+    )
+    counts = _load_projections(
+        con, df, source="fantasypros", season=season, as_of=as_of
+    )
+
+    # ADP, under its own entity and its own error budget.
+    #
+    # fetch_players is passed `season=season` -- WITHOUT it this join is
+    # look-ahead biased, attaching today's ADP to a historical ranking. See
+    # fantasypros.fetch_players' docstring for the live measurements.
+    adp_error: str | None = None
+    try:
+        rankings_payload, _raw = fantasypros.fetch_consensus_rankings(
+            client, api_key, season, limiter=limiter, con=con
+        )
+        players_payload, _raw2 = fantasypros.fetch_players(
+            client, api_key, limiter=limiter, con=con, season=season
+        )
+        adp_df = fantasypros.rankings_to_adp(rankings_payload, players_payload)
+        snapshot.write_snapshot(
+            cfg, con, "fantasypros", _ADP_ENTITY, adp_df,
+            retention_class="reference", now=as_of,
+        )
+    except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring
+        adp_error = str(exc)
+
+    # `source` carries the SEASON, not the upstream name: this result type is
+    # per-source by origin, and here the per-unit axis is the season. The CLI
+    # summary prints it as the season column.
+    return ProjectionPullResult(
+        str(season), counts.loaded, meta.snapshot_id,
+        skipped_unresolved=counts.skipped_unresolved,
+        skipped_duplicate_id=counts.skipped_duplicate_id,
+        adp_error=adp_error,
+    )
+
+
+def pull_backtest_data(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    *,
+    client: httpx.Client,
+    seasons: list[int] | tuple[int, ...] | None = None,
+    api_key: str | None = None,
+    limiter: RateLimiter,
+) -> list[ProjectionPullResult]:
+    """Pull FantasyPros projections + ADP for each historical season.
+
+    ONE `as_of` PER SEASON, stamped once inside the loop and threaded into the
+    projections load, both snapshots, and nothing else. Per season -- not per
+    run -- because player_projections is keyed
+    (player_uid, source, season, as_of, stat) and each season is genuinely its
+    own pull; the invariant that matters is that a season never carries TWO
+    as_of values, which is what would re-split projection_ensemble.aggregate's
+    (player_uid, season, as_of, stat) groups and silently make the ensemble
+    single-source again. See pull_projections' docstring.
+
+    One season failing must not abort the others: each is wrapped in its own
+    try/except and the failure recorded on the returned ProjectionPullResult
+    (row_count=0, snapshot_id=None, error=str(exc)), so the CLI can print a
+    full per-season summary and exit non-zero only after every season has had
+    its chance. Same structure as pull_projections, deliberately.
+    """
+    wanted = seasons if seasons is not None else BACKTEST_SEASONS
+    results: list[ProjectionPullResult] = []
+
+    for season in wanted:
+        # Stamped ONCE per season -- see the docstring.
+        as_of = _utcnow()
+        try:
+            results.append(
+                _pull_one_backtest_season(
+                    cfg, con, client=client, season=season,
+                    limiter=limiter, api_key=api_key, as_of=as_of,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring
+            results.append(
+                ProjectionPullResult(str(season), 0, None, error=str(exc))
+            )
 
     return results
 

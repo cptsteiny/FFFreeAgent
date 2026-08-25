@@ -35,6 +35,7 @@ identity_app = typer.Typer(help="Player identity resolution.")
 board_app = typer.Typer(help="The draft board / cheat sheet.")
 data_app = typer.Typer(help="Snapshot and retention management.")
 history_app = typer.Typer(help="Historical actuals pulls.")
+backtest_app = typer.Typer(help="Historical projection + ADP pulls for the backtest.")
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(league_app, name="league")
@@ -44,6 +45,7 @@ app.add_typer(identity_app, name="identity")
 app.add_typer(board_app, name="board")
 app.add_typer(data_app, name="data")
 app.add_typer(history_app, name="history")
+app.add_typer(backtest_app, name="backtest")
 
 #: Message shown for any command that needs Tasks 12-15 (Yahoo auth / league pull),
 #: which are not implemented yet -- blocked on a Yahoo developer credential.
@@ -449,6 +451,69 @@ def history_pull(
                     " -- run `ffdraft identity resolve`)"
                 )
             typer.echo(line)
+
+    if failed:
+        typer.echo(f"\n{len(failed)} of {len(results)} season(s) failed.")
+        raise typer.Exit(1)
+    typer.echo(f"\nAll {len(results)} season(s) pulled successfully.")
+    typer.echo("  Next: `ffdraft board value` to compute positional value.")
+
+
+@backtest_app.command("pull")
+def backtest_pull(
+    season: list[int] = typer.Option(
+        None, "--season",
+        help="Season(s) to pull. Repeatable. Defaults to 2022-2025.",
+    ),
+) -> None:
+    """Pull historical FantasyPros projections + ADP for the backtest.
+
+    Thin caller: all the real work (per-position fetches, concatenation,
+    snapshots, the read-only identity join, the one-as_of-per-season rule, and
+    per-season failure isolation) lives in ffdraft.pipeline.pull_backtest_data
+    so it is reachable by tests without going through CliRunner
+    (docs/DEFERRED.md #3.1).
+
+    This command READS player_xref -- it never assigns a player_uid. Run
+    `ffdraft players pull` and `ffdraft identity resolve` first, or every row
+    lands in the skipped-unresolved count with nothing loaded.
+
+    Run it ONCE, with no other ffdraft process alive: _load_projections is
+    delete-then-insert scoped to (source, season, as_of), so concurrent runs
+    can interleave a delete against the other's insert and leave a season
+    truncated but plausible-looking (docs/DEFERRED.md 8.1).
+    """
+    cfg, con = _ctx()
+    seasons = season if season else None
+
+    with httpx.Client() as client:
+        results = pipeline.pull_backtest_data(
+            cfg, con, client=client, seasons=seasons,
+            api_key=cfg.fantasypros_api_key, limiter=RateLimiter(),
+        )
+
+    failed = [r for r in results if r.error is not None]
+    for r in results:
+        if r.error is not None:
+            typer.echo(f"  {r.source:<6} FAILED: {r.error}")
+            continue
+        line = f"  {r.source:<6} {r.row_count} rows -> snapshot {r.snapshot_id}"
+        if r.skipped_unresolved:
+            line += (
+                f" ({r.skipped_unresolved} skipped: no player_xref entry"
+                " -- run `ffdraft identity resolve`)"
+            )
+        if r.skipped_duplicate_id:
+            line += (
+                f" ({r.skipped_duplicate_id} skipped: duplicate"
+                " source_player_id -- first occurrence kept)"
+            )
+        if r.adp_error is not None:
+            # Reported, never silent, but NOT counted as a season failure:
+            # the projections snapshot above is durable and the rows are
+            # loaded. See ProjectionPullResult.adp_error.
+            line += f"\n         ADP FAILED: {r.adp_error}"
+        typer.echo(line)
 
     if failed:
         typer.echo(f"\n{len(failed)} of {len(results)} season(s) failed.")

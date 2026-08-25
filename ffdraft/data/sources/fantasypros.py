@@ -65,9 +65,42 @@ def _get(client, url, api_key, *, limiter, con, params=None) -> httpx.Response:
 
 
 def fetch_players(
-    client: httpx.Client, api_key: str, *, limiter: RateLimiter, con=None
+    client: httpx.Client, api_key: str, *, limiter: RateLimiter, con=None,
+    season: int | None = None,
 ) -> tuple[dict, bytes]:
-    resp = _get(client, f"{BASE}/nfl/players", api_key, limiter=limiter, con=con)
+    """Fetch the (non-season-scoped by default) player universe.
+
+    `season` sends `year=<season>`, which is what makes HISTORICAL ADP possible
+    -- MEASURED LIVE 2026-08-25, do not remove it without re-measuring.
+
+    `/nfl/players` is not season-scoped in its PATH and defaults to the current
+    season, so pairing a historical `/nfl/{season}/consensus-rankings` payload
+    with an unscoped players payload attaches TODAY's `rank_adp_ppr` to a
+    years-old ranking -- look-ahead bias, and a backtest drafting against ADP
+    that did not exist at the time is confidently wrong rather than merely
+    wrong. The consensus-rankings payload carries NO adp-shaped field of its
+    own (verified: the union of every key across all 575 rows of the 2022
+    payload contains no key matching /adp/i), so the join is the only route to
+    ADP and scoping it is the only route to an unbiased one.
+
+    `year=` is a real data change, not a relabel. Against 2022 rankings:
+    unscoped gives corr(ECR, ADP) = 0.496 and only 10 of the top-24-by-ECR have
+    an ADP inside the top 50; `year=2022` gives corr = 0.920 and 24/24. Spot
+    check, 2022: McCaffrey ADP 2 (unscoped 5), Ekeler 3 (unscoped 593), Kupp 4
+    (unscoped 195), Cook 7 (unscoped 434). Same repair in 2023/2024/2025; for
+    the CURRENT season it is a no-op (byte-identical payload), so the live
+    board is unaffected.
+
+    Note the parameter name: the API accepts `year`, NOT `season` -- passing
+    `season=2022` returns the CURRENT season's data with a 2026 envelope, i.e.
+    it silently does nothing. Keyword-only and defaulted to None so every
+    existing caller keeps the unscoped behavior it already has.
+    """
+    params = {"year": str(season)} if season is not None else None
+    resp = _get(
+        client, f"{BASE}/nfl/players", api_key, limiter=limiter, con=con,
+        params=params,
+    )
     return resp.json(), resp.content
 
 
