@@ -47,7 +47,7 @@ Note `realized_bonus`'s public return type is now `dict[tuple[str, int], float]`
 Working tree should be clean except untracked `board.csv`. If it is not, check
 `.superpowers/sdd/progress.md` for what was in flight.
 
-## Then: Task 10 — board assembly and CLI
+## Task 10 — board assembly and CLI (START HERE)
 
 Brief is at `.superpowers/sdd/task-10-brief.md`. It is sequential (touches `pipeline.py` and
 `cli.py`). **Three requirements carried from prior rulings that the brief does not state:**
