@@ -26,6 +26,15 @@ consistently. This is the same posture `distribution.build` documents for
 its own null-dispersion fallback, applied at the point where the number is
 actually spent rather than where it is estimated.
 
+Leaving `adjusted_vor == vor` for a null spread would be invisible at the
+sort layer, though: a null-spread player would then passively outrank an
+equally-valued measured player in early rounds, because the measured peer
+gets penalized down while the unmeasured one does not move -- the exact
+"unknown looks safer than known" shape this project forbids, one layer
+below where `score` already prevents it. `apply_risk` therefore also emits
+`risk_unadjusted` (bool), True for every row that received no adjustment
+because its spread was null. See its docstring for the intended use.
+
 `RiskProfile.lambda_for_round` (frozen in `types.py`) is reused verbatim,
 never reimplemented -- it already encodes the enabled=False / rounds<=1
 short-circuit to lambda=0.
@@ -123,6 +132,18 @@ def apply_risk(
     A null `spread` leaves that player's `adjusted_vor` exactly equal to
     `vor`: see the module docstring for why this differs from `score`'s
     null handling.
+
+    That equality is exactly the trap: at the sort layer -- what a
+    draft-time recommender actually acts on -- a null-spread player then
+    passively OUTRANKS an equally-valued measured player in early rounds,
+    because the measured peer gets penalized down while the unknown one
+    does not move. "No adjustment was applied" must never silently read
+    as "this player is fine." `risk_unadjusted` (bool) makes that gap
+    visible: True for every row whose `spread` was null and therefore
+    received no risk adjustment, False everywhere else. A downstream sort
+    must consult it and break ties toward the MEASURED player (or the row
+    can be annotated for the drafter) rather than let an unknown float to
+    the top on an unadjusted `adjusted_vor` alone.
     """
     if picks_per_round < 1:
         raise ValueError(f"picks_per_round must be >= 1, got {picks_per_round}")
@@ -145,7 +166,8 @@ def apply_risk(
         pl.when(pl.col("spread").is_not_null())
         .then(pl.col("vor") + pl.col("_lambda") * pl.col("spread"))
         .otherwise(pl.col("vor"))
-        .alias("adjusted_vor")
+        .alias("adjusted_vor"),
+        pl.col("spread").is_null().alias("risk_unadjusted"),
     )
 
     return out.drop("_rank", "_lambda")

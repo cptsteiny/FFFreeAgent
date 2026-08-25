@@ -94,3 +94,30 @@ def test_score_null_spread_does_not_raise_and_is_not_treated_as_zero_risk():
     out = uncertainty.score(distribution, rank_disagreement)
     by_uid = dict(zip(out["player_uid"], out["uncertainty"]))
     assert by_uid["unknown"] >= by_uid["known"]
+
+
+def test_risk_unadjusted_flag_is_true_only_for_null_spread_rows():
+    """The sort-layer visibility fix: adjusted_vor stays == vor for a null
+    spread (no fabricated magnitude), but that must not be invisible to a
+    downstream sort/consumer. risk_unadjusted marks exactly which rows got
+    no adjustment, so a consumer can break ties toward the measured player
+    or annotate the row for the drafter."""
+    frame = pl.DataFrame({
+        "player_uid": ["known", "unknown"],
+        "vor": [200.0, 200.0],
+        "spread": [10.0, None],
+    }, schema_overrides={"spread": pl.Float64})
+    out = uncertainty.apply_risk(frame, types.RiskProfile(-0.5, 0.5, 15),
+                                 picks_per_round=12)
+    by_uid = dict(zip(out["player_uid"], out["risk_unadjusted"]))
+    assert by_uid["known"] is False
+    assert by_uid["unknown"] is True
+
+
+def test_tied_vor_players_both_get_a_defined_round_and_adjustment():
+    frame = pl.DataFrame({
+        "player_uid": ["a", "b"], "vor": [50.0, 50.0], "spread": [5.0, 5.0],
+    })
+    out = uncertainty.apply_risk(frame, types.RiskProfile(-1.0, 1.0, 15), picks_per_round=12)
+    assert out["round"].to_list() == [1, 1]
+    assert out["adjusted_vor"].null_count() == 0
