@@ -154,3 +154,38 @@ Per-source player counts: fantasypros 599, sleeper 632, espn 496.
 | 7.17 | **The FantasyPros DST mapping had zero test coverage.** Six canonical stats (`def_sack`→`def_sacks`, `def_int`, `def_fr`, `def_td`, `def_safety`, `def_retd`→`def_ret_td`) were exercised by no test — only RB and K fixtures existed. This is the silent-swap class: a wrong mapping yields confidently wrong numbers with no failure, and is especially quiet for DSTs because `def_pa`/`def_ya` are legitimately null anyway. Two spelling traps live in the table (singular `def_sack`→plural `def_sacks`; `def_retd`→`def_ret_td`). Pinned by `tests/fixtures/proj_fantasypros_dst.json` (12 real teams) and eight tests; **the mappings were already correct and the adapter was not modified.** Coverage was verified by mutation — seven deliberate breakages (both spelling traps, a `def_int`/`def_td` swap, `def_ff` smuggled in as `def_fr`, a dropped `def_safety`, a fabricated `def_pa`) were each caught. | fixed |
 | 7.18 | **The `cfg` test fixture did not clear the credential environment.** `clean_config_env` exists precisely because a real repo-root `.env` holds a live `FANTASYPROS_API_KEY` and a test once made a real API call during the suite — but `cfg`, the fixture nearly every test uses, did not depend on it, so an ambient shell export flowed straight into `cfg.fantasypros_api_key`. Confirmed **latent, not active** (no Phase 1 test consumed the field). Fixed structurally: `cfg` now depends on `clean_config_env`, so every test gets the guard whether or not its author thought about credentials. Tests that deliberately set these vars are unaffected — they set them in the test body, which runs after fixture setup. | fixed |
 | 7.19 | **External sanity check against 102-expert consensus (2026-08-23).** The board was compared to FantasyPros' live PPR expert-consensus ranking (513 players, 102 experts) — a source independent of the three we ingest. 178 of 180 board players matched by name. **Within-position Spearman: RB 0.989, WR 0.979, QB 0.968, TE 0.964; skill positions pooled 0.970.** That near-identical within-position ordering is the real evidence the stat mapping is correct. Overall Spearman is lower (**0.804**) purely because of cross-position placement, which is a scoring/value difference rather than a data error: (a) **QBs rank ~70 spots higher for us** — verified as a rules effect, not a bug, by re-scoring the same ensemble under Yahoo defaults, where QBs take 10 of the top 12 versus **4 of 12** under this league's full-PPR + −3-INT rules; (b) **DSTs rank ~82 spots higher for us** because we rank on raw points while experts rank on draft value, and the DST spread from best to 12th is only **24.8 points** (vs RB 105.2), so every startable defense is nearly interchangeable. Both effects are Phase 2 VOR/baseline concerns, already recorded at §7.11. Spot-checked the six largest "experts like them, we don't" outliers (RJ Harvey, Blake Corum, Godwin, Waddle, DeVonta Smith, Loveland): all six carry complete, coherent, 3-source stat lines — genuine projection disagreement, no missing or mis-mapped stat. | accepted |
+
+---
+
+## 8. Phase 2 findings — historical ingestion
+
+### 8.1 `_load_historical` DELETE-then-INSERT has no crash safety (KNOWN DEBT)
+
+`pipeline._load_historical` deletes a season then inserts it, with no transaction wrapping
+either statement. DuckDB auto-commits each statement individually, so the DELETE commits
+immediately. **If the process dies between the DELETE and the `executemany`, that season is
+left deleted-but-not-reinserted — and the truncated result looks exactly like a successful
+small load.** Nothing raises, and no size sanity-check runs on reload.
+
+**This is not hypothetical — it happened.** Four concurrent `history pull` runs were started by
+mistake; killing them left `historical_stats` holding 1,797 rows for 2022, down from 255,315.
+A reader inspecting the table would see a plausible-looking row count, not an error.
+
+The pattern is **plan-mandated** — Phase 2's Task 3 brief specified "delete-then-insert scoped
+to the season", mirroring `_load_projections`, which does the same thing for
+`player_projections`. So this is pre-existing convention, not a Task 3 defect. The blast radius
+is materially larger here: a season is ~270,000 long-format rows against a few thousand for
+projections, so the unsafe window is far longer.
+
+**Minimal fix when this is picked up** (four lines, no schema or signature change):
+wrap the DELETE and the `executemany` in `BEGIN TRANSACTION` / `COMMIT`, rolling the delete back
+if the insert fails. Worth considering alongside it: a post-load row-count sanity check, since
+"season loaded far fewer rows than its snapshot held" is the signal that would have caught this
+immediately. The snapshot's `row_count` is already recorded in `meta.json`, so the comparison
+is available for free.
+
+**Operational note until then:** run `ffdraft history pull` ONCE, with no other ffdraft process
+alive, and verify afterwards with
+`SELECT season, count(*) FROM historical_stats GROUP BY season ORDER BY season`.
+Expect roughly 250,000-270,000 rows per season for 2022-2025; anything far below that means an
+interrupted load, and the remedy is simply to re-run the pull (it is idempotent per season).
