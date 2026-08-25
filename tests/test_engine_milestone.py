@@ -179,3 +179,116 @@ def test_fit_gate_allows_four_distinct_players():
     hist = pl.concat(rows)
     model = milestone.fit(hist, seasons=(2024,))
     assert ("rushing", "ALL") in model.residual_sd
+
+
+# --- >=200-yard fit threshold (user ruling, controller-measured 2026-08-25) ---
+#
+# Weekly yardage for the five "high-volume" player-seasons below is a fixed
+# (seed=0) irregular split of a season total across 17 games -- not a flat
+# per-game average -- specifically so that `realized_bonus` lands close to
+# the plan's validated rushing line (slope 0.01637, intercept -3.750)
+# *before* any zero-yardage players are added. All five totals are >=200.
+_HIGH_VOLUME_RUSH_WEEKS: dict[str, list[float]] = {
+    "hv300": [34.32, 27.65, 8.51, 3.23, 12.58, 7.89, 29.57, 4.43, 10.93,
+              16.38, 39.69, 12.26, 3.82, 27.49, 18.40, 3.02, 39.83],
+    "hv700": [78.66, 53.46, 66.28, 7.83, 43.38, 65.79, 38.10, 18.15, 0.83,
+              15.35, 30.39, 67.88, 76.09, 18.53, 60.98, 5.53, 52.78],
+    "hv1100": [55.00, 0.04, 94.63, 29.06, 124.30, 81.56, 0.00, 44.51, 137.52,
+               10.87, 19.32, 138.43, 6.67, 58.84, 10.40, 171.02, 117.85],
+    "hv1500": [51.48, 1.66, 26.28, 66.18, 223.22, 3.05, 77.95, 128.06, 76.88,
+               170.16, 74.88, 238.30, 93.33, 88.57, 50.79, 91.21, 38.00],
+    "hv1900": [89.50, 22.77, 9.69, 9.42, 101.41, 116.46, 61.33, 2.18, 155.02,
+               207.62, 230.28, 191.69, 217.88, 230.13, 78.93, 41.35, 134.35],
+}
+
+
+def test_fit_thresholds_on_200_yards_and_reproduces_the_measured_slope():
+    """Controller measurement (2026-08-25): fitting on EVERY player-season,
+    including hundreds of zero/near-zero-yardage players, drags the
+    rushing slope from the plan's validated 0.01637 down to ~0.01338 --
+    ~20% flatter. Fitting only on player-seasons with >=200 season yards
+    in the stat group recovers the plan's target.
+
+    This fixture mixes the five high-volume player-seasons above (all
+    >=200 total, chosen to approximate the target line) with fifty
+    zero-yardage players. Against TODAY's no-threshold `fit`, the fifty
+    (0, 0) points drag the slope well below 0.015 -- this assertion FAILS
+    on the current code. Only a fit restricted to the >=200-yard
+    population recovers something close to 0.01637.
+    """
+    rows = [_weekly(uid, "rush_yds", weeks)
+            for uid, weeks in _HIGH_VOLUME_RUSH_WEEKS.items()]
+    rows.extend(
+        _weekly(f"zero{i}", "rush_yds", [0.0] * 17) for i in range(50)
+    )
+    hist = pl.concat(rows)
+
+    model = milestone.fit(hist, seasons=(2024,))
+    slope, _ = model.coefficients[("rushing", "ALL")]
+
+    assert slope == pytest.approx(0.01637, abs=0.001)
+
+
+def test_apply_still_predicts_a_bonus_for_a_sub_threshold_player():
+    """The >=200-yard threshold changes the FITTING population only.
+    `apply` must still predict a (clamped) bonus for a player under 200
+    yards, using the line fit on the qualifying population -- it must
+    never skip, null out, or zero a sub-threshold player's prediction at
+    predict time. This pins the fitting-vs-prediction distinction: fit on
+    the same mixed fixture as above, then apply the resulting model to a
+    150-yard rusher, who never appeared in the fitting population."""
+    rows = [_weekly(uid, "rush_yds", weeks)
+            for uid, weeks in _HIGH_VOLUME_RUSH_WEEKS.items()]
+    rows.extend(
+        _weekly(f"zero{i}", "rush_yds", [0.0] * 17) for i in range(50)
+    )
+    hist = pl.concat(rows)
+    model = milestone.fit(hist, seasons=(2024,))
+    slope, intercept = model.coefficients[("rushing", "ALL")]
+
+    points = pl.DataFrame({"player_uid": ["sub200"], "position": ["RB"],
+                           "rush_yds": [150.0], "rec_yds": [0.0],
+                           "pass_yds": [0.0]})
+    out = milestone.apply(points, model)
+
+    expected = max(0.0, slope * 150.0 + intercept)
+    assert out["milestone_points"][0] == pytest.approx(expected, abs=1e-6)
+    # The sub-threshold player never contributed to the fit (only 5
+    # high-volume + 50 zero-yardage player-seasons did), yet still gets a
+    # real prediction from that fitted line -- not a skipped/null bonus.
+
+
+def test_fit_skips_a_position_left_too_thin_by_the_threshold_ALL_still_fits():
+    """Thresholding shrinks each group's qualifying population, which can
+    push a (group, position) below the existing distinct-player floor even
+    though it had enough RAW player-seasons before filtering. That is
+    correct fail-closed behaviour, handled exactly like any other thin
+    position: skipped, with the pooled (group, "ALL") fallback still
+    emitted from whichever OTHER qualifying players exist.
+
+    RB here has 4 raw player-seasons but only 2 clear >=200 total -- below
+    `_MIN_PLAYER_SEASONS` (4), so ("rushing", "RB") must be skipped. Two
+    WR player-seasons (also >=200) pool with RB's two qualifying ones to
+    give the ALL fit exactly 4 qualifying player-seasons, so ALL must
+    still succeed rather than the whole fit raising."""
+    rb_rows = [
+        _weekly("rb_hi1", "rush_yds", [500.0 / 17] * 17),
+        _weekly("rb_hi2", "rush_yds", [900.0 / 17] * 17),
+        _weekly("rb_lo1", "rush_yds", [50.0 / 17] * 17),
+        _weekly("rb_lo2", "rush_yds", [90.0 / 17] * 17),
+    ]
+    rb_rows = [w.with_columns(pl.lit("RB").alias("position")) for w in rb_rows]
+
+    wr_rows = [
+        _weekly("wr_hi1", "rush_yds", [300.0 / 17] * 17),
+        _weekly("wr_hi2", "rush_yds", [700.0 / 17] * 17),
+    ]
+    wr_rows = [w.with_columns(pl.lit("WR").alias("position")) for w in wr_rows]
+
+    hist = pl.concat(rb_rows + wr_rows)
+
+    model = milestone.fit(hist, seasons=(2024,))
+
+    assert ("rushing", "RB") not in model.coefficients
+    assert ("rushing", "ALL") in model.coefficients
+    assert ("rushing", "ALL") in model.residual_sd

@@ -16,6 +16,26 @@ of realized-season-bonus on season-yardage-total, one fit per (stat_group,
 position) -- see `types.MilestoneModel`. Predictions are clamped at zero:
 both measured fits (spec 1.1) have negative intercepts, which would
 otherwise predict a negative bonus for low-volume players.
+
+FITTING POPULATION vs PREDICTION (user ruling, controller-measured
+2026-08-25): `fit` restricts its regression to player-seasons whose season
+total in that stat group is >= `MIN_FIT_YARDS`. Unfiltered, hundreds of
+zero- and near-zero-yardage player-seasons drag the slope toward the
+origin and land ~20% flatter than the plan's validated targets -- see
+`MIN_FIT_YARDS` for the measured numbers. This threshold changes the
+FITTING population ONLY: `apply` still predicts a (zero-clamped) bonus for
+EVERY player regardless of their volume, including those under the
+threshold -- it never skips, nulls, or zeroes a sub-threshold player's
+prediction at predict time.
+
+CALLER CONSTRAINT: callers of `fit` must filter `historical` to SKILL
+POSITIONS (QB/RB/WR/TE) first. Non-skill positions (CB, DT, DE, S, ...)
+carry hundreds of `pass_yds` rows of exactly 0.0 from fumble-recovery
+lateral plays; their season-total standard deviation is exactly 0.0 and
+`_ols` correctly raises "insufficient variance in season totals to fit a
+slope" -- the fail-closed guard working as intended. An unfiltered caller
+(e.g. a naive board-assembly join across every position in the historical
+frame) will hit that exception. Task 10 (board assembly) must pre-filter.
 """
 from __future__ import annotations
 
@@ -41,6 +61,26 @@ _GROUP_STAT: dict[str, str] = {
 #: threshold sits one above that so the smallest trusted fit still has a
 #: nonzero degree of freedom to spare.
 _MIN_PLAYER_SEASONS = 4
+
+#: Minimum SEASON TOTAL (in the group's yardage stat) a player-season must
+#: have to be INCLUDED IN THE FIT. User ruling after a controller
+#: measurement on real 2023-24 data (2026-08-25): `fit` had no volume
+#: threshold, so hundreds of zero- and near-zero-yardage player-seasons
+#: dragged the regression slope toward the origin -- ~20% flatter than the
+#: plan's validated targets. Measured reproduction (rushing):
+#:
+#:              slope     intercept   r       n
+#:   all        0.01338   -1.033      0.965   313
+#:   >=200      0.01654   -3.790      0.974   135
+#:   plan target 0.01637   -3.750      0.972   174
+#:
+#: and receiving's >=200 fit (slope 0.01599, n=391) landed on the SAME
+#: population as the plan's own validated target (slope 0.01600, n=390).
+#: Restricting the FITTING population to >=200 yards recovers the plan's
+#: targets. This does NOT affect prediction: `apply` still predicts a
+#: (zero-clamped) bonus for every player, including those under this
+#: threshold, from whatever line the qualifying population produced.
+MIN_FIT_YARDS = 200.0
 
 
 def _thresholds_cleared(value: float, thresholds: tuple[int, ...]) -> int:
@@ -152,6 +192,15 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.Mileston
     players (or, with no position column, the sole ALL fit is thin) --
     that is the one fit every caller depends on, so it alone fails closed
     rather than fabricate a fit no one asked for.
+
+    Only player-seasons whose season total in this group's stat is
+    >= `MIN_FIT_YARDS` are included in the regression (see that constant
+    for why). Thresholding shrinks each (group, position)'s qualifying
+    population, which can push a position below `_MIN_PLAYER_SEASONS`
+    even though it had enough RAW player-seasons -- that position is then
+    skipped exactly like any other thin position, never raised out of the
+    whole fit, as long as the pooled ALL fit still clears the floor from
+    its own qualifying population.
     """
     has_position = "position" in historical.columns
 
@@ -180,18 +229,27 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.Mileston
         # zero bonus (not "no data" -- they were observed and scored 0).
         all_uids = sorted(totals.keys())
 
+        # FITTING population only (see MIN_FIT_YARDS): a player-season under
+        # this season-total floor does not get to pull the regression line.
+        # This does not affect `apply` -- prediction still runs on every
+        # player at every volume, using whatever line the qualifying
+        # population above produces.
+        qualifying_uids = [u for u in all_uids if totals[u] >= MIN_FIT_YARDS]
+
         if has_position:
             uid_position = dict(zip(stat_rows["player_uid"], stat_rows["position"]))
-            positions = sorted({uid_position[u] for u in all_uids if u in uid_position})
+            positions = sorted({uid_position[u] for u in qualifying_uids if u in uid_position})
             for position in positions:
-                pos_uids = [u for u in all_uids if uid_position.get(u) == position]
+                pos_uids = [u for u in qualifying_uids if uid_position.get(u) == position]
                 # A position too thin to fit on its own is exactly the case
                 # the ALL fallback exists for -- skip it silently rather
                 # than raising, so one sparse position doesn't block every
                 # other position's fit (or the pooled ALL fit) for this
                 # group. This mirrors the group-absent skip above: "not
                 # enough data for THIS position" is not "insufficient data
-                # for the group".
+                # for the group". Thresholding can push a position below
+                # the floor even though it had enough RAW player-seasons --
+                # that is correct fail-closed behaviour, handled identically.
                 if len(pos_uids) < _MIN_PLAYER_SEASONS:
                     continue
                 slope, intercept, resid_sd = _fit_one(totals, bonuses, pos_uids, group=group)
@@ -201,7 +259,11 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.Mileston
 
         # Always emit the pooled ALL entry -- fallback for a caller with no
         # position column, and for a position too thin to fit on its own.
-        slope, intercept, resid_sd = _fit_one(totals, bonuses, all_uids, group=group)
+        # Fit on the qualifying (>=MIN_FIT_YARDS) population; this is the
+        # one fit every caller depends on, so it alone fails closed (via
+        # `_fit_one`'s own guard) rather than fabricate a fit no one asked
+        # for.
+        slope, intercept, resid_sd = _fit_one(totals, bonuses, qualifying_uids, group=group)
         key = (group, "ALL")
         coefficients[key] = (slope, intercept)
         residual_sd[key] = resid_sd
