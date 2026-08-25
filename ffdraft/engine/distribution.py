@@ -83,15 +83,26 @@ def _milestone_component(position: str, milestone_residual_sd: dict[tuple[str, s
 
     A player's total milestone bonus sums across (up to three) independent
     stat groups (rushing/receiving/passing), so their residual variances
-    add in quadrature. A position with no milestone fit for any group (e.g.
-    the dict is empty, or this position never appears in it) contributes
-    zero -- there is no milestone-driven uncertainty to add because there is
-    no milestone model coverage for it, which is different from claiming
-    the position has no other uncertainty.
+    add in quadrature. For each group, the position-specific (group,
+    position) entry is PREFERRED; when absent, the pooled (group, "ALL")
+    entry is used as a fallback -- `milestone.fit` always emits an ALL
+    entry alongside any position-specific ones, precisely so a position
+    with no fit of its own (or a caller whose historical frame carried no
+    position column at all) still gets a usable uncertainty contribution.
+    A group contributes AT MOST ONE variance term per player: never both
+    the position-specific and ALL SDs summed together. A group with
+    neither entry contributes zero -- there is no milestone-driven
+    uncertainty to add because there is no milestone model coverage for
+    it, which is different from claiming the position has no other
+    uncertainty.
     """
+    groups = {group for group, _ in milestone_residual_sd}
     variance = 0.0
-    for (_, pos), sd in milestone_residual_sd.items():
-        if pos == position:
+    for group in groups:
+        sd = milestone_residual_sd.get((group, position))
+        if sd is None:
+            sd = milestone_residual_sd.get((group, "ALL"))
+        if sd is not None:
             variance += sd * sd
     return variance
 

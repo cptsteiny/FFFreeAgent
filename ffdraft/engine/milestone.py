@@ -31,9 +31,16 @@ _GROUP_STAT: dict[str, str] = {
     "passing": "pass_yds",
 }
 
-#: Minimum player-seasons required for a (group, position) fit to be
-#: trusted. Fail closed rather than return a garbage two-point fit.
-_MIN_PLAYER_SEASONS = 10
+#: Minimum DISTINCT player-seasons required for a (group, position) fit to
+#: be trusted. Fail closed rather than return a garbage few-point fit.
+#: Gated on distinct player_uids, not weekly observation rows -- two
+#: players contributing many weekly rows each is still only a two-point
+#: fit, and a 2-point OLS has dof = n - 2 = 0, which forces a fabricated
+#: residual_sd of 0.0 (false certainty) rather than an honest failure.
+#: The floor for a *defined* residual SD is dof > 0, i.e. n >= 3; this
+#: threshold sits one above that so the smallest trusted fit still has a
+#: nonzero degree of freedom to spare.
+_MIN_PLAYER_SEASONS = 4
 
 
 def _thresholds_cleared(value: float, thresholds: tuple[int, ...]) -> int:
@@ -100,21 +107,61 @@ def _ols(xs: list[float], ys: list[float]) -> tuple[float, float, float]:
     return slope, intercept, residual_sd
 
 
+def _fit_one(totals: dict[str, float], bonuses: dict[str, float], uids: list[str],
+             *, group: str) -> tuple[float, float, float]:
+    """Run `_ols` for one (group, subset-of-uids) fit, gated on distinct
+    player count. Raises ValueError mentioning "insufficient" when fewer
+    than `_MIN_PLAYER_SEASONS` distinct players are available -- see
+    `_MIN_PLAYER_SEASONS` docstring for why this is a player count, not a
+    weekly-row count.
+    """
+    n_players = len(uids)
+    if n_players < _MIN_PLAYER_SEASONS:
+        raise ValueError(
+            f"insufficient data to fit milestone model for group "
+            f"{group!r}: {n_players} distinct player-seasons, need at "
+            f"least {_MIN_PLAYER_SEASONS}"
+        )
+
+    xs = [totals[u] for u in uids]
+    ys = [bonuses.get(u, 0.0) for u in uids]
+    return _ols(xs, ys)
+
+
 def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.MilestoneModel:
     """Fit realized-bonus-on-season-total per (stat_group, position).
 
-    `historical` is long format (player_uid, season, week, stat, value).
-    This frame carries no position column, so every fit is keyed
-    ("<group>", "ALL") per the brief. Raises ValueError mentioning
-    "insufficient" when a group has fewer than 10 player-seasons of data.
+    `historical` is long format (player_uid, season, week, stat, value),
+    optionally carrying a `position` column.
+
+    When a position column IS present, fits are keyed by the REAL position
+    code for each position with enough data, AND a pooled ("<group>",
+    "ALL") entry is ALSO always emitted -- across every player regardless
+    of position -- as a fallback for a caller whose frame has no position
+    column, or a position with too little data to fit on its own.
+
+    When NO position column is present, behaves as before: every fit is
+    keyed ("<group>", "ALL") only.
+
+    A position with fewer than `_MIN_PLAYER_SEASONS` DISTINCT player-
+    seasons is skipped silently (not fitted, not raised) -- that is
+    exactly the case the pooled ALL fallback exists for, so one sparse
+    position must not block every other position's fit, nor the group's
+    ALL fit. Raises ValueError mentioning "insufficient" only when the
+    pooled ALL fit ITSELF has fewer than `_MIN_PLAYER_SEASONS` distinct
+    players (or, with no position column, the sole ALL fit is thin) --
+    that is the one fit every caller depends on, so it alone fails closed
+    rather than fabricate a fit no one asked for.
     """
+    has_position = "position" in historical.columns
+
     coefficients: dict[tuple[str, str], tuple[float, float]] = {}
     residual_sd: dict[tuple[str, str], float] = {}
 
     for group in types.MILESTONE_GROUPS:
         stat = _GROUP_STAT[group]
         stat_rows = historical.filter(pl.col("stat") == stat)
-        n_observations = stat_rows.filter(pl.col("value").is_not_null()).height
+        non_null_rows = stat_rows.filter(pl.col("value").is_not_null())
 
         # A group entirely absent from this input is not "insufficient data
         # for group X" -- the caller simply isn't fitting that group here
@@ -122,14 +169,8 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.Mileston
         # already treats a group missing from model.coefficients as
         # contributing nothing. But a group that IS present, just too
         # thin to trust, must fail closed rather than fit a garbage line.
-        if n_observations == 0:
+        if non_null_rows.height == 0:
             continue
-        if n_observations < _MIN_PLAYER_SEASONS:
-            raise ValueError(
-                f"insufficient data to fit milestone model for group "
-                f"{group!r}: {n_observations} weekly observations, need at "
-                f"least {_MIN_PLAYER_SEASONS} player-seasons worth of data"
-            )
 
         totals = _season_totals(historical, stat)
         bonuses = realized_bonus(historical, group)
@@ -137,12 +178,30 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.Mileston
         # Every player who has a season total for this stat is a
         # player-season observation; a player with no bonus weeks realized
         # zero bonus (not "no data" -- they were observed and scored 0).
-        uids = sorted(totals.keys())
+        all_uids = sorted(totals.keys())
 
-        xs = [totals[u] for u in uids]
-        ys = [bonuses.get(u, 0.0) for u in uids]
+        if has_position:
+            uid_position = dict(zip(stat_rows["player_uid"], stat_rows["position"]))
+            positions = sorted({uid_position[u] for u in all_uids if u in uid_position})
+            for position in positions:
+                pos_uids = [u for u in all_uids if uid_position.get(u) == position]
+                # A position too thin to fit on its own is exactly the case
+                # the ALL fallback exists for -- skip it silently rather
+                # than raising, so one sparse position doesn't block every
+                # other position's fit (or the pooled ALL fit) for this
+                # group. This mirrors the group-absent skip above: "not
+                # enough data for THIS position" is not "insufficient data
+                # for the group".
+                if len(pos_uids) < _MIN_PLAYER_SEASONS:
+                    continue
+                slope, intercept, resid_sd = _fit_one(totals, bonuses, pos_uids, group=group)
+                key = (group, position)
+                coefficients[key] = (slope, intercept)
+                residual_sd[key] = resid_sd
 
-        slope, intercept, resid_sd = _ols(xs, ys)
+        # Always emit the pooled ALL entry -- fallback for a caller with no
+        # position column, and for a position too thin to fit on its own.
+        slope, intercept, resid_sd = _fit_one(totals, bonuses, all_uids, group=group)
         key = (group, "ALL")
         coefficients[key] = (slope, intercept)
         residual_sd[key] = resid_sd
