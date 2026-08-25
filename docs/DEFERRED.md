@@ -218,3 +218,33 @@ Two notes for whoever touches this next:
 This **shrinks but does not close** §8.1: the DELETE and INSERT are still untransacted, so an
 interrupted load can still truncate a season. The exposure window is now sub-second rather than
 half an hour, which makes the failure far less likely but no less silent when it happens.
+
+### 8.3 Return-yards model DID NOT beat naive on real data — the naive version ships
+
+Spec §5.3 requires that if the fitted return-yardage model cannot beat "last season's return
+yards" on held-out data, **the naive version ships**. Fit against all four seasons of real
+`ret_yds` (68,521 rows, 2,751 players):
+
+```
+model_mae          19.183
+naive_baseline_mae 19.183
+shrink_weight      1.000
+beat_naive         FALSE
+```
+
+The grid search selected `shrink_weight = 1.000` — which *is* the naive baseline, "trust last
+season fully." The model honestly concluded that shrinking toward the position mean adds nothing
+on real data, so both MAEs are identical.
+
+**Consequence:** `ret_yds` ships as the naive prior-season projection, and must be labelled
+**modeled**, not projected, on the cheat sheet (spec §5.3, exit criterion 6). This is a genuine
+negative result, recorded as required rather than explained away.
+
+**Why this result was reachable at all.** The single-season fallback originally fixed the shrink
+weight at 0.5, which made the model error *algebraically* exactly half the naive error for any
+n > 1 — `beat_naive` was a tautology, structurally incapable of returning False (measured: 0
+losses in 300 random trials, ratio pinned at exactly 0.500). That path was removed and
+single-season fits now raise. Post-fix the guard is genuinely losable (160 losses in 200 random
+multi-season trials, ratio range 0.743–1.000), which is why it could report the honest answer
+here. A guard that cannot fail is worse than no guard: it produces confident-looking validation
+that carries no information.
