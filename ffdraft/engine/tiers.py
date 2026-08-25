@@ -1,0 +1,119 @@
+"""Value-cliff tiering: Gaussian mixture clustering on VOR within position.
+
+A tier marks a value cliff -- the point where the next player is
+meaningfully worse -- so a drafter knows when to reach and when to wait.
+This is deliberately GMM on VOR, not on consensus rank (spec's original
+"GMM on ranks" idea): ranks are merely ordinal, so the gap between RB1 and
+RB2 may be huge while RB20-to-RB21 is negligible, yet ranks treat both as
+one step. VOR measures value directly.
+
+Positions are tiered INDEPENDENTLY: an RB and a WR with equal VOR are not
+necessarily the same tier, because tiers express scarcity *within* a
+position, not a global ranking.
+
+The trap: scikit-learn's GaussianMixture assigns component labels in no
+meaningful order. Using them directly as tier numbers produces interleaved
+tiers -- tier 1 would not be the top block. Every fit here is followed by a
+relabel step: components are sorted by descending mean VOR before being
+turned into 1-indexed tier numbers, so tier 1 is always the most valuable
+block and tiers are contiguous in VOR order.
+
+Null VOR is left untiered (tier None), never dropped and never treated as
+zero -- a missing valuation is not the same as replacement-level value.
+"""
+from __future__ import annotations
+
+import numpy as np
+import polars as pl
+from sklearn.mixture import GaussianMixture
+
+
+def assign(
+    vor_frame: pl.DataFrame,
+    *,
+    min_tiers: int = 3,
+    max_tiers: int = 8,
+    seed: int = 0,
+) -> pl.DataFrame:
+    """Add a 1-indexed `tier` column, 1 being the most valuable block.
+
+    GMM is fit per position on VOR values only (players with null VOR are
+    excluded from fitting and left with tier None, but never dropped from
+    the returned frame). Tier count is chosen by BIC, bounded to
+    `[min_tiers, max_tiers]`. A position with fewer non-null players than
+    `min_tiers` fails soft -- each player gets its own tier (or all players
+    share tier 1 if there is only one) -- rather than raising.
+    """
+    tier_by_uid: dict[str, int | None] = {}
+
+    for position in vor_frame["position"].unique(maintain_order=True).to_list():
+        pos_frame = vor_frame.filter(pl.col("position") == position)
+        rated = pos_frame.filter(pl.col("vor").is_not_null())
+        untiered = pos_frame.filter(pl.col("vor").is_null())
+
+        for uid in untiered["player_uid"].to_list():
+            tier_by_uid[uid] = None
+
+        uids = rated["player_uid"].to_list()
+        values = rated["vor"].to_numpy()
+        n_players = len(uids)
+
+        if n_players == 0:
+            continue
+
+        if n_players < min_tiers:
+            # Fail soft: too few players to form min_tiers clusters. Rank
+            # them individually by descending VOR rather than raising --
+            # two kickers is a real state, not an error.
+            order = np.argsort(-values)
+            for rank, idx in enumerate(order, start=1):
+                tier_by_uid[uids[idx]] = rank
+            continue
+
+        labels = _fit_best_tiers(values, min_tiers, max_tiers, seed)
+        for uid, label in zip(uids, labels):
+            tier_by_uid[uid] = int(label)
+
+    tier_series = pl.Series(
+        "tier",
+        [tier_by_uid.get(uid) for uid in vor_frame["player_uid"].to_list()],
+        dtype=pl.Int64,
+    )
+    return vor_frame.with_columns(tier_series)
+
+
+def _fit_best_tiers(
+    values: np.ndarray, min_tiers: int, max_tiers: int, seed: int
+) -> np.ndarray:
+    """Fit GMM for each candidate component count, pick lowest BIC, then
+    relabel components by descending mean VOR so tier 1 is the top block."""
+    n_players = len(values)
+    x = values.reshape(-1, 1)
+
+    upper = min(max_tiers, n_players)
+    lower = min(min_tiers, upper)
+
+    best_bic = None
+    best_model = None
+    for n_components in range(lower, upper + 1):
+        model = GaussianMixture(
+            n_components=n_components,
+            random_state=seed,
+            reg_covar=1e-6,
+        )
+        model.fit(x)
+        bic = model.bic(x)
+        if best_bic is None or bic < best_bic:
+            best_bic = bic
+            best_model = model
+
+    raw_labels = best_model.predict(x)
+
+    # Relabel by descending mean VOR: raw GMM component indices are
+    # arbitrary, so component 0 is not necessarily the best cluster. Sort
+    # components by their fitted mean, richest first, and map to 1..n.
+    means = best_model.means_.reshape(-1)
+    order = np.argsort(-means)  # component index, sorted richest-first
+    component_to_tier = {int(comp): rank + 1 for rank, comp in enumerate(order)}
+
+    return np.array([component_to_tier[int(c)] for c in raw_labels])
