@@ -327,7 +327,13 @@ def projections_pull() -> None:
 
 
 @projections_app.command("ensemble")
-def projections_ensemble() -> None:
+def projections_ensemble(
+    season: int = typer.Option(
+        None, "--season",
+        help="Season to aggregate. Defaults to the NEWEST season present,"
+             " never merely the newest as_of.",
+    ),
+) -> None:
     """Aggregate the newest `projections pull` into projection_ensemble.
 
     THE MISSING LINK between `projections pull` and `board export`.
@@ -348,10 +354,26 @@ def projections_ensemble() -> None:
     is also what makes the step re-runnable on its own after a fixed
     `identity resolve`, without re-pulling the network.
 
-    The snapshot aggregated is the newest `as_of` in player_projections --
-    "what we know right now", matching `board export`'s own newest-snapshot
-    rule. Season travels with that row rather than being re-derived from the
-    calendar, so the ensemble is always built over the pull it names.
+    The snapshot aggregated is the newest `as_of` WITHIN THE NEWEST SEASON --
+    "what we know right now about the season we are drafting", matching
+    `board export`'s own newest-snapshot rule. Season travels with that row
+    rather than being re-derived from the calendar, so the ensemble is always
+    built over the pull it names.
+
+    SEASON FIRST, as_of SECOND -- deliberately, and NOT the other way round.
+    This previously selected with a global `ORDER BY as_of DESC, season DESC`,
+    which is only equivalent while player_projections holds the live board
+    alone. `ffdraft backtest pull` loads HISTORICAL seasons with a pull
+    timestamp NEWER than the live board's, so that ordering silently retargeted
+    the whole command at a backtest season -- measured on the real DB, it would
+    have rebuilt the ensemble for 2025 from FantasyPros alone (source_count 1,
+    NULL stddev for every player), and because `aggregate` returns a non-zero
+    row count the `if not written` guard below passes and the CLI reports
+    success. That is the Phase 1 single-source defect reached by a route no
+    unit test could see. Ordering by season first makes a historical season
+    unreachable by default; `--season` makes reaching one deliberate and
+    explicit, so a caller can never aggregate a backtest season while
+    believing they aggregated the live board.
 
     Thin caller: the aggregation itself lives in
     ffdraft.projections.ensemble.aggregate so it stays reachable by tests
@@ -359,19 +381,37 @@ def projections_ensemble() -> None:
     """
     _cfg, con = _ctx()
 
-    newest = con.execute(
-        "SELECT season, as_of FROM player_projections"
-        " ORDER BY as_of DESC, season DESC LIMIT 1"
-    ).fetchone()
-    if newest is None:
-        # Fail closed, and name the real remedy. Writing an empty-but-valid
-        # ensemble here would be discovered at the draft table.
-        typer.echo(
-            "player_projections is empty -- nothing to aggregate. Run"
-            " `ffdraft projections pull` first."
-        )
-        raise typer.Exit(1)
-    season, as_of = newest
+    if season is None:
+        newest = con.execute(
+            "SELECT season, as_of FROM player_projections"
+            " ORDER BY season DESC, as_of DESC LIMIT 1"
+        ).fetchone()
+        if newest is None:
+            # Fail closed, and name the real remedy. Writing an empty-but-valid
+            # ensemble here would be discovered at the draft table.
+            typer.echo(
+                "player_projections is empty -- nothing to aggregate. Run"
+                " `ffdraft projections pull` first."
+            )
+            raise typer.Exit(1)
+        season, as_of = newest
+    else:
+        # An explicitly named season still gets its newest as_of, but a season
+        # with no rows is a NAMED failure rather than a silent fall-back to
+        # some other season -- the fall-back is the whole defect this option
+        # exists to close.
+        row = con.execute(
+            "SELECT as_of FROM player_projections WHERE season = ?"
+            " ORDER BY as_of DESC LIMIT 1",
+            [season],
+        ).fetchone()
+        if row is None:
+            typer.echo(
+                f"no player_projections rows for season={season} -- nothing to"
+                " aggregate. Run `ffdraft projections pull` first."
+            )
+            raise typer.Exit(1)
+        (as_of,) = row
 
     written = ensemble.aggregate(con, season=season, as_of=as_of)
     if not written:

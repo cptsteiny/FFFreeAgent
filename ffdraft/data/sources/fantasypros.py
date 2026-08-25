@@ -19,6 +19,14 @@ rank_std, pos_rank, tier.
 Note the field-name differences: `team_id` vs `player_team_id`, `position_id`
 vs `player_position_id`. The two payloads are never assumed to line up.
 
+`/nfl/players` is not season-scoped in its PATH and defaults to the CURRENT
+season; pass `year=<season>` (via `fetch_players(..., season=...)`) to get a
+historical player universe. Without it, joining this payload to a historical
+`/nfl/{season}/consensus-rankings` attaches today's ADP to a years-old
+ranking -- look-ahead bias. Note the parameter is `year`, not `season`:
+`season=` is accepted and silently ignored. See `fetch_players` for the live
+measurements.
+
 BINDING DECISION (project owner): the consensus-rankings payload carries no
 `adp` field at all. `rankings_to_adp` joins `rank_adp_ppr` in from the
 `/nfl/players` payload on `player_id` (cast to string, as every other

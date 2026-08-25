@@ -21,7 +21,7 @@ import polars as pl
 import pytest
 
 from ffdraft import pipeline
-from ffdraft.data import db
+from ffdraft.data import db, snapshot
 from ffdraft.projections import vocabulary
 
 
@@ -265,3 +265,106 @@ def test_a_failing_season_is_recorded_without_aborting_the_others(
         ).fetchall()
     ]
     assert seasons_loaded == [2022, 2024]
+
+
+def _stub_backtest_adapters(monkeypatch, adp_rows: int = 1) -> None:
+    """Monkeypatch every network-touching adapter pull_backtest_data reaches.
+
+    NO NETWORK: the repo's .env carries a live FANTASYPROS_API_KEY, so an
+    un-stubbed adapter here would make a real request.
+    """
+    monkeypatch.setattr(
+        pipeline.fantasypros_proj, "fetch",
+        lambda *a, **k: ({"players": []}, b""),
+    )
+    monkeypatch.setattr(
+        pipeline.fantasypros_proj, "to_records",
+        lambda payload: _frame("1", 100.0),
+    )
+    monkeypatch.setattr(
+        pipeline.fantasypros, "fetch_consensus_rankings",
+        lambda *a, **k: ({"players": []}, b""),
+    )
+    monkeypatch.setattr(
+        pipeline.fantasypros, "fetch_players",
+        lambda *a, **k: ({"players": []}, b""),
+    )
+    cols = ["fantasypros_id", "display_name", "merge_name", "position",
+            "team_abbr", "adp", "ecr", "tier"]
+    monkeypatch.setattr(
+        pipeline.fantasypros, "rankings_to_adp",
+        lambda *a, **k: pl.DataFrame({
+            "fantasypros_id": [str(i) for i in range(adp_rows)],
+            "display_name": ["Backtest Player"] * adp_rows,
+            "merge_name": ["backtest player"] * adp_rows,
+            "position": ["RB"] * adp_rows,
+            "team_abbr": ["SF"] * adp_rows,
+            "adp": [float(i + 1) for i in range(adp_rows)],
+            "ecr": [float(i + 1) for i in range(adp_rows)],
+            "tier": [1] * adp_rows,
+        }, schema={c: (pl.Int64 if c == "tier" else
+                       pl.Float64 if c in ("adp", "ecr") else pl.Utf8)
+                   for c in cols}),
+    )
+
+
+def test_backtest_adp_does_not_bury_the_live_boards_adp_snapshot(
+    cfg, con, monkeypatch
+):
+    """FINDING 2. `pipeline.coverage` selects the ADP frame with
+    `_newest_snapshot_path(con, "fantasypros", "adp")` -- source+entity, with
+    NO season filter. A backtest pull writing its historical ADP under the
+    SAME "adp" entity stamps a newer pulled_at than the live board's, so
+    coverage silently starts measuring the 2025 draft pool while still
+    reporting measurable=True over a green-looking denominator. Measured on
+    the live DB: four backtest ADP snapshots sit on top of the live one and 66
+    genuinely 2026-relevant players fell out of the coverage population.
+
+    The fix is a season-scoped ENTITY, following HISTORICAL_ENTITY's own
+    documented precedent -- NOT `params={"season": ...}`, which write_snapshot
+    persists only to meta.json and never inserts into snapshot_log, so it
+    cannot filter this lookup at all.
+    """
+    _xref(con, "fantasypros", "1", "p00001")
+    _stub_backtest_adapters(monkeypatch)
+
+    # The LIVE board's ADP snapshot, written first and therefore OLDER.
+    live_adp = pl.DataFrame({
+        "fantasypros_id": ["1"], "display_name": ["Live Player"],
+        "merge_name": ["live player"], "position": ["RB"],
+        "team_abbr": ["SF"], "adp": [1.0], "ecr": [1.0], "tier": [1],
+    })
+    live_meta = snapshot.write_snapshot(
+        cfg, con, "fantasypros", pipeline._ADP_ENTITY, live_adp,
+        retention_class="reference",
+        now=datetime(2026, 8, 23, 15, 57, 56, tzinfo=timezone.utc),
+    )
+
+    results = pipeline.pull_backtest_data(
+        cfg, con, client=None, seasons=[2022],
+        api_key="test-key", limiter=None,
+    )
+    assert results[0].adp_error is None, results[0].adp_error
+
+    newest = pipeline._newest_snapshot_path(con, "fantasypros", pipeline._ADP_ENTITY)
+    assert newest == live_meta.path, (
+        "a backtest ADP pull buried the live board's ADP snapshot -- "
+        "coverage now measures a historical draft pool"
+    )
+
+
+def test_backtest_pull_rejects_a_season_outside_backtest_seasons(cfg, con):
+    """FINDING 3. `_load_projections` deletes scoped to (source, season,
+    as_of); a fresh as_of matches nothing, so `backtest pull --season 2026`
+    INSERTS a second as_of onto the live board rather than replacing it. That
+    re-splits ensemble.aggregate's (player_uid, season, as_of, stat) groups
+    and makes the ensemble silently single-source -- the exact condition
+    test_each_season_gets_exactly_one_as_of exists to prevent, reached by one
+    plausible operator command. Fail closed, naming the offending season.
+    """
+    with pytest.raises(ValueError) as excinfo:
+        pipeline.pull_backtest_data(
+            cfg, con, client=None, seasons=[2026],
+            api_key="test-key", limiter=None,
+        )
+    assert "2026" in str(excinfo.value)

@@ -320,3 +320,44 @@ def test_draft_relevant_ids_excludes_zero_adp_undrafted_players():
     ids = fp.draft_relevant_ids(adp, n=3)
     assert ids == {"1", "2", "3"}
     assert "10" not in ids and "11" not in ids
+
+
+# --------------------------------------------------------------------------
+# FINDING 4 -- the look-ahead fix's ONLY guard at the wire level.
+#
+# The pipeline test that touches this spies on a monkeypatched
+# `fetch_players`, so it proves the pipeline PASSES `season=` and can say
+# nothing about what the adapter SENDS. Mutating line 99's `"year"` to
+# `"season"` -- the exact trap its own docstring warns about, which silently
+# returns the CURRENT season -- left the whole suite green. These two tests
+# assert the request URL itself.
+# --------------------------------------------------------------------------
+
+
+@respx.mock
+def test_fetch_players_sends_year_param_when_season_is_given(limiter):
+    """`year=2022` must be on the wire. The API ignores `season=`, returning
+    today's board with a historical envelope -- look-ahead bias that reads as
+    success."""
+    route = respx.get(f"{fp.BASE}/nfl/players").mock(
+        return_value=httpx.Response(200, json={"players": []})
+    )
+    with httpx.Client() as client:
+        fp.fetch_players(client, "KEY", limiter=limiter, season=2022)
+
+    sent = route.calls[0].request.url.params
+    assert sent.get("year") == "2022", dict(sent)
+    assert "season" not in sent, dict(sent)
+
+
+@respx.mock
+def test_fetch_players_sends_no_year_param_when_season_is_omitted(limiter):
+    """The live board's unscoped call must stay unscoped -- the default is the
+    current season and adding a param there would be an unmeasured change."""
+    route = respx.get(f"{fp.BASE}/nfl/players").mock(
+        return_value=httpx.Response(200, json={"players": []})
+    )
+    with httpx.Client() as client:
+        fp.fetch_players(client, "KEY", limiter=limiter)
+
+    assert "year" not in route.calls[0].request.url.params

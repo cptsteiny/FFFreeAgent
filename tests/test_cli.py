@@ -812,6 +812,70 @@ def test_projections_ensemble_can_be_re_run(cfg):
     assert total == 1
 
 
+def _seed_projection_rows_for_season(cfg, rows, *, season, as_of):
+    """_seed_projection_rows, but season/as_of explicit.
+
+    The 2026-and-now-only helper above cannot express the shape this defect
+    lives in: two seasons in one table where the HISTORICAL one is newer.
+    """
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    for player_uid, source, stat, value in rows:
+        con.execute(
+            "INSERT INTO player_projections (player_uid, source, season, as_of,"
+            " stat, value) VALUES (?, ?, ?, ?, ?, ?)",
+            [player_uid, source, season, as_of, stat, value],
+        )
+    con.close()
+
+
+def test_projections_ensemble_targets_the_live_season_not_a_newer_backtest_one(cfg):
+    """FINDING 1. `projections ensemble` picked its target with a global
+    `ORDER BY as_of DESC, season DESC LIMIT 1` over player_projections. A
+    backtest pull writes HISTORICAL seasons with a NEWER as_of than the live
+    board's, so that query selects e.g. 2025-from-FantasyPros-alone: the
+    ensemble is rebuilt single-source with a NULL stddev for every player,
+    `aggregate` still returns a non-zero row count, and the `if not written`
+    fail-closed guard passes and reports success. Green, silent, and the
+    exact single-source defect Phase 1 was fixed for.
+
+    Seeded here as measured on the live DB: a 3-source 2026 snapshot, and a
+    later-as_of single-source 2025 one.
+    """
+    _seed_projection_rows_for_season(
+        cfg,
+        [
+            ("p00001", "fantasypros", "rec", 100.0),
+            ("p00001", "sleeper", "rec", 120.0),
+            ("p00001", "espn", "rec", 110.0),
+        ],
+        season=2026,
+        as_of=datetime(2026, 8, 23, 8, 36, 12),
+    )
+    _seed_projection_rows_for_season(
+        cfg,
+        [("p00001", "fantasypros", "rec", 55.0)],
+        season=2025,
+        as_of=datetime(2026, 8, 25, 6, 57, 39),
+    )
+
+    result = runner.invoke(app, ["projections", "ensemble"])
+
+    assert result.exit_code == 0, result.stdout
+    con = db.connect(cfg)
+    seasons = con.execute(
+        "SELECT DISTINCT season FROM projection_ensemble"
+    ).fetchall()
+    counts = con.execute(
+        "SELECT season, source_count FROM projection_ensemble"
+    ).fetchall()
+    con.close()
+    assert seasons == [(2026,)], (
+        "the ensemble was rebuilt for a historical backtest season"
+    )
+    assert counts == [(2026, 3)]
+
+
 def test_board_export_is_reachable_after_the_ensemble_command(cfg, tmp_path):
     """THE end-to-end assertion: loaded projections -> `projections ensemble`
     -> `board export` produces a real, non-empty ranked CSV using only

@@ -1454,6 +1454,42 @@ def pull_projections(
 #: silent, unrelated change in the other's range.
 BACKTEST_SEASONS = (2022, 2023, 2024, 2025)
 
+#: Snapshot entity for the backtest's ADP frames, distinct from the live
+#: board's _ADP_ENTITY ("adp") -- the same convention, and for the same
+#: reason, as HISTORICAL_ENTITY below.
+#:
+#: pipeline.coverage selects the ADP frame with
+#: _newest_snapshot_path(con, "fantasypros", "adp"): source + entity, with NO
+#: season filter, because "adp" has only ever meant the live draft board.
+#: Writing historical ADP under that same entity stamps a pulled_at NEWER than
+#: the live board's, so coverage silently starts measuring a years-old draft
+#: pool while still reporting measurable=True over a green denominator --
+#: measured on the real DB, four backtest snapshots buried the live one and 66
+#: genuinely draft-relevant players fell out of the coverage population. Same
+#: shape as the Phase 0 corrupted-registry incident: a passing metric over the
+#: wrong population.
+#:
+#: A separate ENTITY, not a `params={"season": ...}` sidecar: write_snapshot
+#: persists `params` only into meta.json on disk and never inserts it into the
+#: snapshot_log table (whose columns are snapshot_id, source, entity,
+#: pulled_at, row_count, path, sha256, retention_class, purge_after, status),
+#: so no params dict can filter the lookup that actually chooses the frame.
+#: The season is carried IN THE ENTITY NAME so the two populations are
+#: structurally unconfusable and each backtest season keeps its own
+#: newest-snapshot lineage.
+BACKTEST_ADP_ENTITY_PREFIX = "adp_backtest"
+
+
+def backtest_adp_entity(season: int) -> str:
+    """The snapshot entity for one backtest season's ADP frame.
+
+    Season-scoped so a newest-snapshot lookup can never confuse two backtest
+    seasons for each other either -- `adp_backtest_2022` and
+    `adp_backtest_2023` are separate lineages, exactly as the live `adp`
+    entity is separate from both.
+    """
+    return f"{BACKTEST_ADP_ENTITY_PREFIX}_{season}"
+
 
 def _pull_one_backtest_season(
     cfg: Config,
@@ -1503,7 +1539,12 @@ def _pull_one_backtest_season(
         con, df, source="fantasypros", season=season, as_of=as_of
     )
 
-    # ADP, under its own entity and its own error budget.
+    # ADP, under its own SEASON-SCOPED entity and its own error budget.
+    #
+    # The entity is backtest_adp_entity(season), NOT the live board's
+    # _ADP_ENTITY: coverage reads "adp" by newest-snapshot with no season
+    # filter, so a historical frame written there buries the live board. See
+    # BACKTEST_ADP_ENTITY_PREFIX for the measurements.
     #
     # fetch_players is passed `season=season` -- WITHOUT it this join is
     # look-ahead biased, attaching today's ADP to a historical ranking. See
@@ -1518,8 +1559,11 @@ def _pull_one_backtest_season(
         )
         adp_df = fantasypros.rankings_to_adp(rankings_payload, players_payload)
         snapshot.write_snapshot(
-            cfg, con, "fantasypros", _ADP_ENTITY, adp_df,
+            cfg, con, "fantasypros", backtest_adp_entity(season), adp_df,
             retention_class="reference", now=as_of,
+            # params is an on-disk record only -- it never reaches snapshot_log
+            # and cannot scope any lookup. The ENTITY above is what does that.
+            params={"season": season},
         )
     except Exception as exc:  # noqa: BLE001 -- deliberately broad, see docstring
         adp_error = str(exc)
@@ -1560,8 +1604,37 @@ def pull_backtest_data(
     (row_count=0, snapshot_id=None, error=str(exc)), so the CLI can print a
     full per-season summary and exit non-zero only after every season has had
     its chance. Same structure as pull_projections, deliberately.
+
+    RAISES ValueError for any requested season outside BACKTEST_SEASONS,
+    before any fetch -- see the check below for why that one is a raise rather
+    than a per-season recorded failure.
     """
     wanted = seasons if seasons is not None else BACKTEST_SEASONS
+
+    # FAIL CLOSED on a season this pull has no business writing, BEFORE any
+    # fetch or load. _load_projections is delete-then-insert scoped to
+    # (source, season, as_of); a fresh as_of matches nothing to delete, so
+    # `backtest pull --season 2026` does not REPLACE the live 2026 board -- it
+    # ADDS a second as_of to it. That re-splits ensemble.aggregate's
+    # (player_uid, season, as_of, stat) groups and silently makes the ensemble
+    # single-source again: the literal condition
+    # test_each_season_gets_exactly_one_as_of exists to prevent, reachable by
+    # one plausible operator command. Raised (not recorded per season) because
+    # it is an invalid REQUEST, not an upstream failure -- there is no partial
+    # result worth keeping and nothing for the caller's retry to fix.
+    unknown = [s for s in wanted if s not in BACKTEST_SEASONS]
+    if unknown:
+        raise ValueError(
+            "backtest pull refuses season(s) "
+            + ", ".join(str(s) for s in unknown)
+            + " -- not in BACKTEST_SEASONS "
+            + str(BACKTEST_SEASONS)
+            + ". Pulling a non-backtest season adds a SECOND as_of to that"
+            " season instead of replacing it, which silently makes the"
+            " ensemble single-source. Use `ffdraft projections pull` for the"
+            " live board."
+        )
+
     results: list[ProjectionPullResult] = []
 
     for season in wanted:
