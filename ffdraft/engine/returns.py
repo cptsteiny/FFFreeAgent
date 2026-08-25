@@ -70,7 +70,10 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.ReturnsM
     season-over-season held-out pairs. Raises ValueError when no
     return-yardage rows survive the filter -- an empty model that
     projects nothing while looking successful is worse than failing
-    closed.
+    closed. Also raises ValueError when `seasons` cannot form at least one
+    season-over-season pair (e.g. a single season): there is then no
+    held-out target to validate `beat_naive` against, and fabricating one
+    would make the guard structurally incapable of firing.
     """
     totals = _season_totals(historical)
     in_scope = totals.filter(pl.col("season").is_in(list(seasons)))
@@ -79,66 +82,45 @@ def fit(historical: pl.DataFrame, *, seasons: tuple[int, ...]) -> types.ReturnsM
 
     pairs = _season_pairs(totals.filter(pl.col("season").is_in(list(seasons))))
 
-    if pairs:
-        mean_prior = sum(p[2] for p in pairs) / len(pairs)
-        naive_errors = [p[2] - p[3] for p in pairs]
-        naive_mae = _mae(naive_errors)
-
-        best_weight = _SHRINK_GRID[-1]
-        best_mae = float("inf")
-        for w in _SHRINK_GRID:
-            candidate_mae = _evaluate_weight(pairs, mean_prior, w)
-            if candidate_mae < best_mae:
-                best_mae = candidate_mae
-                best_weight = w
-        model_mae = best_mae
-
-        # Project the LATEST season on record for each player as "own_prior"
-        # for next season, shrunk toward the population mean of the most
-        # recent seasons in scope.
-        latest = (
-            in_scope.sort("season")
-            .group_by("player_uid")
-            .agg(pl.col("total").last().alias("latest"))
+    if not pairs:
+        # No season-over-season pairs exist -- most commonly because only a
+        # single season is in scope. There is then no held-out "next
+        # season" to validate a naive prior-season baseline against, so the
+        # guard has nothing real to measure. A fallback that fabricates a
+        # comparison here (e.g. a fixed shrink weight against a
+        # leave-one-out peer mean) produces two plausible-looking MAEs that
+        # are not a genuine measurement -- fail closed instead.
+        raise ValueError(
+            "cannot fit a return-yardage model or its naive-baseline guard "
+            "from a single season"
         )
-        latest_mean = latest["latest"].mean()
-        yards_by_uid = {
-            row["player_uid"]: best_weight * row["latest"] + (1 - best_weight) * latest_mean
-            for row in latest.iter_rows(named=True)
-        }
-    else:
-        # No season-over-season pairs exist (e.g. a single season in scope),
-        # so there is no prior season to validate a "last season's return
-        # yards" naive baseline against at all -- the concept does not
-        # apply yet. Grid-searching a self-referential objective here is
-        # degenerate (predicting a value from itself always favours
-        # weight=1.0 with zero error), so this fallback holds each
-        # player's value out via leave-one-out: the naive prediction is the
-        # mean of every OTHER player (there is no other naive option
-        # without a prior season), and the model prediction shrinks a
-        # fixed default weight toward that same leave-one-out mean. The
-        # weight itself cannot be tuned honestly on a single season, so it
-        # is left at the midpoint (0.5) rather than fit.
-        values = list(in_scope["total"])
-        n = len(values)
-        total_sum = sum(values)
-        best_weight = 0.5
 
-        naive_errors = []
-        model_errors = []
-        for v in values:
-            other_mean = (total_sum - v) / (n - 1) if n > 1 else v
-            naive_errors.append(other_mean - v)
-            pred = best_weight * v + (1 - best_weight) * other_mean
-            model_errors.append(pred - v)
-        naive_mae = _mae(naive_errors)
-        model_mae = _mae(model_errors)
+    mean_prior = sum(p[2] for p in pairs) / len(pairs)
+    naive_errors = [p[2] - p[3] for p in pairs]
+    naive_mae = _mae(naive_errors)
 
-        population_mean = total_sum / n if n else 0.0
-        yards_by_uid = {
-            row["player_uid"]: best_weight * row["total"] + (1 - best_weight) * population_mean
-            for row in in_scope.iter_rows(named=True)
-        }
+    best_weight = _SHRINK_GRID[-1]
+    best_mae = float("inf")
+    for w in _SHRINK_GRID:
+        candidate_mae = _evaluate_weight(pairs, mean_prior, w)
+        if candidate_mae < best_mae:
+            best_mae = candidate_mae
+            best_weight = w
+    model_mae = best_mae
+
+    # Project the LATEST season on record for each player as "own_prior"
+    # for next season, shrunk toward the population mean of the most
+    # recent seasons in scope.
+    latest = (
+        in_scope.sort("season")
+        .group_by("player_uid")
+        .agg(pl.col("total").last().alias("latest"))
+    )
+    latest_mean = latest["latest"].mean()
+    yards_by_uid = {
+        row["player_uid"]: best_weight * row["latest"] + (1 - best_weight) * latest_mean
+        for row in latest.iter_rows(named=True)
+    }
 
     return types.ReturnsModel(
         yards_by_uid=yards_by_uid,
