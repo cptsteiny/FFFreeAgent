@@ -189,3 +189,32 @@ alive, and verify afterwards with
 `SELECT season, count(*) FROM historical_stats GROUP BY season ORDER BY season`.
 Expect roughly 250,000-270,000 rows per season for 2022-2025; anything far below that means an
 interrupted load, and the remedy is simply to re-run the pull (it is idempotent per season).
+
+### 8.2 Historical load was ~2.2 hours; now 36 seconds (RESOLVED, recorded for the lesson)
+
+`_load_historical` originally resolved identity in a per-row Python loop and inserted via
+`con.executemany` over ~270,000 parameter tuples per season. Measured cost: **~33 minutes per
+season**, ~2.2 hours for the four backtest seasons.
+
+Replaced with one vectorised polars join plus a single `INSERT ... SELECT read_parquet()`.
+Benchmarked at exactly 270,000 rows:
+
+| approach | time |
+|---|---|
+| `executemany` over row tuples | > 120 s (benchmark timed out) |
+| `INSERT ... SELECT read_parquet()` | **0.089 s** |
+
+Full four-season live pull including network fetch: **2.2 hours -> 36 seconds.**
+
+Two notes for whoever touches this next:
+
+- **Do not "simplify" the parquet handoff into `con.register(df)` or a replacement scan.** Both
+  require `pyarrow`, which this project does not install. DuckDB reads parquet natively; that is
+  why the payload goes through a temp file.
+- The row-at-a-time version was not obviously wrong on inspection, and every unit test passed
+  against it — the fixtures are tiny. The cost only appeared against real data. Where a code path
+  will meet six-figure row counts, benchmark it at that scale rather than trusting the tests.
+
+This **shrinks but does not close** §8.1: the DELETE and INSERT are still untransacted, so an
+interrupted load can still truncate a season. The exposure window is now sub-second rather than
+half an hour, which makes the failure far less likely but no less silent when it happens.
