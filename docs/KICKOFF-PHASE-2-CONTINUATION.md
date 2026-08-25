@@ -1,5 +1,5 @@
 Continue Phase 2 of FFFreeAgent — baselines, VOR, tiers, and uncertainty. Tasks 1–9 are
-complete and reviewed. **Resume at the Task 4 aggregation fix, then Task 10.**
+complete, reviewed, and **validated against real data**. **Resume at Task 10.**
 
 Read these first, in this order:
   1. `.superpowers/sdd/progress.md` — **THE LEDGER. Read it before anything else.** It carries
@@ -17,7 +17,7 @@ between them.
 
 ## State of play
 
-**Branch `master`, base commit `856c883`, 21 commits since. 547 tests passing.**
+**Branch `master`, base commit `856c883`, 23 commits since. 551 tests passing.**
 Working tree clean except `board.csv` (generated, intentionally untracked — do not commit it).
 
 Tasks 1–9 complete and reviewed. `historical_stats` holds all four backtest seasons:
@@ -26,42 +26,26 @@ Per-season identity resolution: 94.7 / 94.5 / 94.2 / 94.9 % for 2022–2025.
 
 `ffdraft history pull` now takes **36 seconds** for all four seasons (was ~2.2 hours).
 
-## FIRST THING TO DO — an in-flight fix may be uncommitted
+## The milestone model is validated — do not re-open it
 
-A subagent was mid-fix when the session ended. Check:
+The per-player-season aggregation fix landed as commit `2bbf541` and was verified against real
+2023–24 data. Fitted values versus the plan's validated targets:
 
-```
-git status --short
-```
+| key | measured | plan target |
+|---|---|---|
+| `('rushing','ALL')` | **0.01637 / −3.749**, resid sd **1.413** | 0.01637 / −3.750, sd 1.41 |
+| `('rushing','RB')` | 0.01654 / −3.790 | — |
+| `('receiving','ALL')` | **0.01599 / −3.533** | 0.01600 / −3.550 |
 
-If `ffdraft/engine/milestone.py` and `tests/test_engine_milestone.py` are modified but
-uncommitted, that is the **per-player-season aggregation fix**. Verify it before anything else:
+Rushing reproduces the plan's slope to five decimal places. Per-position fits differentiate
+sensibly (WR 0.01604, TE 0.01437, RB-receiving 0.00964, QB-rushing 0.01201), and the degenerate
+zero-slope entries are gone.
 
-```
-uv run pytest tests/test_engine_milestone.py -q     # expect all pass
-```
+Note `realized_bonus`'s public return type is now `dict[tuple[str, int], float]` keyed by
+`(player_uid, season)` — `fit` is its only in-repo caller and `fit`'s own signature is unchanged.
 
-Then verify against REAL data — a green suite is NOT sufficient here, because every existing
-fixture is single-season and the bug is invisible to them:
-
-```python
-# skill positions only (QB/RB/WR/TE); non-skill positions carry all-zero pass_yds
-# rows and _ols correctly raises "insufficient variance"
-m = milestone.fit(hist_2023_2024_skill_only, seasons=(2023, 2024))
-```
-
-**Acceptance criterion — the fit must reproduce these, measured on real 2023–24 data:**
-
-| key | slope | intercept | plan target |
-|---|---|---|---|
-| `('rushing','RB')` | ~0.01654 | ~−3.790 | 0.01637 / −3.750 |
-| `('receiving','WR')` or `ALL` | ~0.01599 | ~−3.533 | 0.01600 / −3.550 |
-
-If it instead emits **0.01471 / −4.167** (rushing) or **0.01454 / −4.441** (receiving), the fix
-did NOT work — those are the buggy pooled-per-uid values. Say so plainly and re-dispatch.
-
-If the working tree is clean and the fix was committed, verify the same numbers anyway before
-proceeding.
+Working tree should be clean except untracked `board.csv`. If it is not, check
+`.superpowers/sdd/progress.md` for what was in flight.
 
 ## Then: Task 10 — board assembly and CLI
 
