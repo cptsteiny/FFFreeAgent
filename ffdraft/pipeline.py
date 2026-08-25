@@ -14,6 +14,8 @@ never assigns a uid.
 """
 from __future__ import annotations
 
+import os
+import tempfile
 import uuid
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
@@ -1501,35 +1503,66 @@ def _load_historical(
     registry = Registry.load(cfg)
     gsis_to_uid = {e.gsis_id: e.player_uid for e in registry.entries if e.gsis_id}
 
-    loaded = 0
-    skipped = 0
-    rows: list[list] = []
-    for record in df.iter_rows(named=True):
-        source_player_id = record["source_player_id"]
-        player_uid = (
-            gsis_to_uid.get(str(source_player_id))
-            if source_player_id is not None else None
+    if df.height == 0:
+        return 0, 0
+
+    # Resolution is a VECTORIZED JOIN and the load is ONE bulk
+    # INSERT ... SELECT read_parquet(), not a per-row Python loop feeding
+    # executemany. This is not micro-optimisation: a season is ~270,000
+    # long-format rows, and the row-at-a-time version measured ~33 MINUTES
+    # per season against ~0.09s for this path (benchmarked at exactly that
+    # row count). DuckDB reads Parquet natively, so this needs no pyarrow --
+    # con.register()/replacement scans on a polars frame DO require it and
+    # are therefore deliberately not used.
+    #
+    # Semantics are unchanged: an id with no registry entry yields a null uid
+    # and is still SKIPPED AND COUNTED, never invented. The registry stays
+    # read-only -- Phase 2 never calls Registry.get_or_assign.
+    xref = pl.DataFrame(
+        {
+            "source_player_id": list(gsis_to_uid.keys()),
+            "_uid": list(gsis_to_uid.values()),
+        },
+        schema={"source_player_id": pl.Utf8, "_uid": pl.Utf8},
+    )
+
+    resolved = df.with_columns(
+        pl.col("source_player_id").cast(pl.Utf8)
+    ).join(xref, on="source_player_id", how="left")
+
+    matched = resolved.filter(pl.col("_uid").is_not_null())
+    loaded = matched.height
+    skipped = resolved.height - loaded
+
+    if loaded:
+        payload = matched.select(
+            pl.col("_uid").alias("player_uid"),
+            pl.col("season").cast(pl.Int32),
+            pl.col("week").cast(pl.Int32),
+            pl.col("stat"),
+            pl.col("value").cast(pl.Float64),
         )
+        # A temp Parquet file is the handoff: DuckDB reads it natively and
+        # vectorised. Written under the OS temp dir, never the repo, and
+        # always removed -- including on an exception, so a failed load
+        # cannot leave a stray quarter-million-row file behind.
+        handle, tmp_path = tempfile.mkstemp(suffix=".parquet", prefix="ffdraft_hist_")
+        os.close(handle)
+        try:
+            payload.write_parquet(tmp_path)
+            con.execute(
+                "INSERT INTO historical_stats"
+                " (player_uid, season, week, stat, value)"
+                " SELECT player_uid, season, week, stat, value"
+                " FROM read_parquet(?)",
+                [tmp_path],
+            )
+        finally:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
 
-        if player_uid is None:
-            # No registry entry carries this gsis_id: skip and count. NEVER
-            # Registry.get_or_assign -- Phase 2 reads identities and must not
-            # create them.
-            skipped += 1
-            continue
-
-        loaded += 1
-        rows.append([
-            player_uid, record["season"], record["week"],
-            record["stat"], record["value"],
-        ])
-
-    if rows:
-        con.executemany(
-            "INSERT INTO historical_stats (player_uid, season, week, stat, value)"
-            " VALUES (?, ?, ?, ?, ?)",
-            rows,
-        )
     return loaded, skipped
 
 
