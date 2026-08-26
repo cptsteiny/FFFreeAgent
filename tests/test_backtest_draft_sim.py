@@ -117,24 +117,40 @@ def test_the_snake_order_changes_which_players_reach_your_second_pick(r):
     assert "p12" not in uids, "overall 13 belongs to slot 12, not slot 1"
 
 
-def test_a_roster_never_exceeds_its_slot_counts(r):
-    """Starters + bench = 15, and no named slot may overflow its capacity.
+def test_a_roster_holds_exactly_the_rounds_and_files_bench_under_real_positions(r):
+    """Starters + bench = 15, and every key is a REAL position (never "BN").
 
-    Bench is a separate bucket; whatever the simulator calls it, the total
-    must be exactly the number of rounds and no starting slot may hold more
-    players than league.toml allows.
+    AMENDED under the user ruling of 2026-08-26. This test originally asserted
+    that no slot exceeds its league.toml count and that bench picks live under
+    a separate "BN" key. That structure made the bench UNSCOREABLE: roster_score
+    iterates `slots` keys AS POSITIONS, so "BN" matched no dedicated slot and is
+    not in FLEX_POSITIONS -- measured, a 200-yard rushing week from a bench RB
+    contributed nothing, silently losing 6 of every 15 roster spots.
+
+    So `slots` now deliberately OVERFLOWS the starting requirement, which is
+    exactly what roster_score's docstring already assumed. A position holding
+    more players than it has starting slots is CORRECT, not a defect -- the
+    surplus are bench players, and roster_score decides week by week which of
+    them actually start.
+
+    What must still hold: the total is exactly the rounds drafted, no key is a
+    non-position bucket, and FLEX holds only flex-eligible players.
     """
     rounds = sum(r.roster.values()) + r.bench_slots
+    real_keys = set(r.roster) | {"FLEX"}
     for slot in (1, 6, 12):
         roster = draft_sim.simulate(
             _board(), _adp(_board()), draft_slot=slot, r=r, seed=11, adp_noise_sd=6.0
         )
         assert len(roster.all_uids()) == rounds, slot
-        for pos, count in r.roster.items():
-            assert len(roster.slots.get(pos, ())) <= count, (slot, pos)
-        extra = set(roster.slots) - set(r.roster)
-        assert extra <= {"BN"}, f"unexpected slot keys: {extra}"
-        assert len(roster.slots.get("BN", ())) == r.bench_slots
+        assert "BN" not in roster.slots, (
+            f"bench must be filed under real positions, got a BN key at slot {slot}"
+        )
+        extra = set(roster.slots) - real_keys
+        assert not extra, f"unexpected non-position slot keys: {extra}"
+        # FLEX capacity is still a hard cap -- it is a real starting slot, not
+        # an overflow bucket.
+        assert len(roster.slots.get("FLEX", ())) <= r.roster["FLEX"], slot
 
 
 def test_a_dedicated_slot_is_filled_before_the_flex_that_could_also_take_it(r):
@@ -181,8 +197,13 @@ def test_a_dedicated_slot_is_filled_before_the_flex_that_could_also_take_it(r):
     )
     # And no player sits in FLEX whose own dedicated slot was still open at
     # the time -- every FLEX occupant must be a genuine overflow.
+    #
+    # `>=` not `==` since the 2026-08-26 ruling: bench picks are filed under
+    # their real position, so a position legitimately holds MORE than its
+    # starting count. What must still hold is that the dedicated slot was
+    # FILLED -- an unfilled starting slot is the defect this guards.
     for slot in ("RB", "WR", "TE"):
-        assert len(roster.slots.get(slot, ())) == r.roster[slot], (
+        assert len(roster.slots.get(slot, ())) >= r.roster[slot], (
             f"{slot} left unfilled; slots={placed}"
         )
     for uid in roster.slots.get("FLEX", ()):

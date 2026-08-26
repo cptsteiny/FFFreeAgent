@@ -32,8 +32,16 @@ import polars as pl
 from ffdraft.engine import types
 from ffdraft.scoring.rules import ScoringRules
 
-#: Slot key for bench spots. league.toml names only starting slots, so the
-#: bench needs a key of its own; it accepts any position.
+#: CAPACITY key for bench spots, used only to count how many bench picks
+#: remain. league.toml names only the 9 starting slots, but the draft runs
+#: 15 rounds, so the 6 bench spots need a capacity bucket; it accepts any
+#: position.
+#:
+#: This key NEVER appears in the returned `Roster.slots` -- a bench pick is
+#: filed under the player's real position (see `simulate`). `Roster.slots`
+#: is a position -> uids map that overflows the starting requirement, which
+#: is what lets `roster_score` start a bench player who outproduces a
+#: starter that week.
 BENCH_SLOT = "BN"
 
 
@@ -143,7 +151,23 @@ def simulate(
             i, slot = chosen
             taken[i] = True
             remaining[slot] -= 1
-            slots.setdefault(slot, []).append(uids[i])
+            # Capacity is consumed against `slot` (including BENCH_SLOT), but
+            # the player is FILED under his real position. `Roster.slots` is a
+            # position -> uids map that deliberately OVERFLOWS the starting
+            # requirement, which is exactly what roster_score assumes: it picks
+            # the best legal lineup week by week, so a bench player who
+            # outproduces a starter is correctly startable.
+            #
+            # USER RULING 2026-08-26. Filing bench picks under a literal "BN"
+            # key instead made them unscoreable: roster_score iterates
+            # `slots` keys AS POSITIONS, so "BN" matched no dedicated slot and
+            # is not in FLEX_POSITIONS. MEASURED before the fix -- a 200-yard
+            # rushing week from a bench RB scored 1.0, i.e. only the 10-yard
+            # starter counted. Six of every fifteen roster spots (40%) were
+            # silently invisible, and the backtest would have understated every
+            # strategy equally quietly.
+            filed_under = positions[i] if slot == BENCH_SLOT else slot
+            slots.setdefault(filed_under, []).append(uids[i])
         else:
             while taken[opponent_order[opp_cursor]]:
                 opp_cursor += 1
