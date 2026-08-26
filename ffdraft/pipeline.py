@@ -533,6 +533,26 @@ def _newest_snapshot_path(con: duckdb.DuckDBPyConnection, source: str, entity: s
     return row[0] if row else None
 
 
+def newest_snapshot_path(
+    con: duckdb.DuckDBPyConnection, source: str, entity: str
+) -> str | None:
+    """Public seam over `_newest_snapshot_path` for callers outside this module.
+
+    Phase 2's board assembly (`ffdraft.engine.board`) needs the newest ADP
+    snapshot to compute an `adp_cutoff` replacement level, and the snapshot
+    log is the only place that mapping lives. Exposing a supported name is
+    preferable to a second module reaching into the private one: this is now
+    a cross-module contract, and a rename of the private helper must not
+    silently break the board.
+
+    Deliberately a thin alias rather than a reimplementation -- the tiebreak
+    reasoning documented on `_newest_snapshot_path` (pulled_at DESC then
+    snapshot_id DESC, because pulled_at alone is not deterministic) is
+    load-bearing and must not be duplicated where the two copies could drift.
+    """
+    return _newest_snapshot_path(con, source, entity)
+
+
 def _newest_snapshot_paths(
     con: duckdb.DuckDBPyConnection, entity_by_source: dict[str, str]
 ) -> dict[str, str]:

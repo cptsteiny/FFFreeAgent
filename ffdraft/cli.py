@@ -23,6 +23,8 @@ from ffdraft.data import db, retention
 from ffdraft.data.ratelimit import RateLimiter
 from ffdraft.identity import resolve as rz
 from ffdraft.identity.review import build_review, render_review
+from ffdraft.engine import board as board_engine
+from ffdraft.engine import types as engine_types
 from ffdraft.projections import ensemble
 from ffdraft.scoring import export, rules
 
@@ -639,6 +641,135 @@ def identity_review() -> None:
     # there is no basis to call anything draft-relevant yet.
     cov = pipeline.coverage(cfg, con)
     typer.echo(render_review(build_review(decisions, cov.relevant_tuples)))
+
+
+@board_app.command("value")
+def board_value(
+    strategy: str = typer.Option(
+        ...,
+        "--strategy",
+        help=(
+            "Replacement-level strategy: worst_starter, man_games, or"
+            " adp_cutoff. REQUIRED -- there is no default until the Task 15"
+            " backtest reports which one wins, so that an unvalidated choice"
+            " cannot silently become the shipped board."
+        ),
+    ),
+    season: int = typer.Option(
+        None,
+        "--season",
+        help=(
+            "Season to value. Defaults to the NEWEST season in"
+            " projection_ensemble, never merely the newest as_of."
+        ),
+    ),
+) -> None:
+    """Build the valued draft board (VOR, tiers, uncertainty) into player_value.
+
+    `--strategy` is REQUIRED and has no default, deliberately (spec 6.1). The
+    three replacement-level strategies price the board differently and none of
+    them has been validated yet; Task 15's backtest reports which one wins and
+    writes the first legitimate default, with the run_id that produced it.
+    Until then a caller must choose explicitly, so an unvalidated strategy
+    cannot silently become the board a human drafts from.
+
+    RISK IS OFF HERE, and that is also spec 6.1 rather than an oversight.
+    `lambda_early` / `lambda_late` are fit by the backtest and never asserted,
+    so this command passes `RiskProfile(0.0, 0.0, ..., enabled=False)` -- the
+    ship-lambda=0 path (spec 5.6), under which `adjusted_vor` comes out
+    algebraically equal to `vor`. Inventing a lambda here would bake an
+    unvalidated risk posture into every row and prejudge the exact question
+    the backtest exists to answer.
+
+    SEASON FIRST, as_of SECOND -- the same ordering rule, and for the same
+    measured reason, as `projections ensemble`: `ffdraft backtest pull` loads
+    HISTORICAL seasons with a pull timestamp NEWER than the live board's, so a
+    global `ORDER BY as_of DESC` silently retargets the command at a backtest
+    season while the operator believes they valued the live board.
+
+    Thin caller: all the real work lives in ffdraft.engine.board.build so it
+    stays reachable by tests without going through CliRunner (DEFERRED 3.1).
+    """
+    cfg, con = _ctx()
+
+    if not cfg.league_toml.exists():
+        typer.echo("league.toml not found -- cannot value without scoring rules.")
+        raise typer.Exit(1)
+    r = rules.load_rules(cfg.league_toml)
+
+    try:
+        engine_types.validate_strategy(strategy)
+    except ValueError as exc:
+        typer.echo(f"{exc}")
+        raise typer.Exit(1) from exc
+
+    if season is None:
+        newest = con.execute(
+            "SELECT season, as_of FROM projection_ensemble"
+            " ORDER BY season DESC, as_of DESC LIMIT 1"
+        ).fetchone()
+        if newest is None:
+            typer.echo(
+                "projection_ensemble is empty -- nothing to value. Run"
+                " `ffdraft projections pull` then `ffdraft projections"
+                " ensemble` first."
+            )
+            raise typer.Exit(1)
+        season, as_of = newest
+    else:
+        row = con.execute(
+            "SELECT as_of FROM projection_ensemble WHERE season = ?"
+            " ORDER BY as_of DESC LIMIT 1",
+            [season],
+        ).fetchone()
+        if row is None:
+            typer.echo(
+                f"no projection_ensemble rows for season={season} -- nothing"
+                " to value. Run `ffdraft projections ensemble --season"
+                f" {season}` first."
+            )
+            raise typer.Exit(1)
+        (as_of,) = row
+
+    # NO SILENT LAMBDA. See the docstring: this is the explicit ship-lambda=0
+    # profile, not a default risk posture, and it is constructed here at the
+    # call site so it is visible rather than hidden behind a module constant
+    # that a later reader could mistake for a fitted value.
+    profile = engine_types.RiskProfile(0.0, 0.0, r.draft_pool_size() // r.teams,
+                                       enabled=False)
+
+    try:
+        frame = board_engine.build(
+            con, r, season=season, as_of=as_of, strategy=strategy,
+            profile=profile, cfg=cfg,
+        )
+    except ValueError as exc:
+        # Fail-closed conditions from build (empty snapshot, a uid with no
+        # registry position, a missing ADP snapshot for adp_cutoff). Reported
+        # readably rather than as a raw traceback; each message names its own
+        # remedy.
+        typer.echo("Cannot value the board:")
+        typer.echo(f"  {exc}")
+        raise typer.Exit(1) from exc
+
+    rated = frame.filter(frame["vor"].is_not_null()).height
+    unadjusted = int(frame["risk_unadjusted"].sum())
+
+    typer.echo(
+        f"valued {frame.height} player(s) for season={season}"
+        f" as_of={as_of.isoformat()} strategy={strategy}"
+    )
+    typer.echo(f"  {rated} with a replacement level (non-null vor)")
+    typer.echo(
+        f"  {unadjusted} row(s) carry risk_unadjusted=true (no cross-source"
+        " dispersion was measurable, so no risk adjustment was applied;"
+        " they never outrank an equally valued measured player)"
+    )
+    typer.echo(
+        "  NOTE: return-yardage points are MODELED (a naive prior-season"
+        " projection), not projected by any source -- see spec 5.3."
+    )
+    typer.echo("  Next: `ffdraft board export` to write the cheat sheet.")
 
 
 @board_app.command("export")
