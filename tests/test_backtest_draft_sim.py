@@ -2,6 +2,7 @@ import polars as pl
 import pytest
 
 from ffdraft.backtest import draft_sim
+from ffdraft.identity.normalize import normalize_position
 from ffdraft.scoring import rules
 
 
@@ -45,7 +46,9 @@ def test_the_roster_fills_every_required_slot(r):
     for pos, count in r.roster.items():
         if pos == "FLEX":
             continue
-        assert len(roster.slots.get(pos, ())) >= count, pos
+        # Canonical code: league.toml says "DEF", the registry and the board
+        # say "DST", and the simulator files under the canonical one.
+        assert len(roster.slots.get(normalize_position(pos), ())) >= count, pos
 
 
 def test_no_player_is_drafted_twice(r):
@@ -137,7 +140,9 @@ def test_a_roster_holds_exactly_the_rounds_and_files_bench_under_real_positions(
     non-position bucket, and FLEX holds only flex-eligible players.
     """
     rounds = sum(r.roster.values()) + r.bench_slots
-    real_keys = set(r.roster) | {"FLEX"}
+    real_keys = {
+        k if k == "FLEX" else normalize_position(k) for k in r.roster
+    } | {"FLEX"}
     for slot in (1, 6, 12):
         roster = draft_sim.simulate(
             _board(), _adp(_board()), draft_slot=slot, r=r, seed=11, adp_noise_sd=6.0
@@ -216,3 +221,36 @@ def test_a_dedicated_slot_is_filled_before_the_flex_that_could_also_take_it(r):
             f"{uid} ({pos}) went to FLEX ahead of a worse player who took "
             f"the dedicated {pos} slot; slots={placed}"
         )
+
+
+def test_a_defense_is_draftable_under_its_canonical_position_code(r):
+    """league.toml says "DEF"; the registry says "DST". They must reconcile.
+
+    `identity.normalize` maps DEF/D/ST -> "DST", so that is the canonical code
+    and what the registry stores -- but league.toml's roster key is "DEF".
+    Left unreconciled, `_slot_for("DST", ...)` matches no slot, EVERY defense
+    on the board is undraftable, and the draft runs out of players: on the real
+    2024 backtest board it raised at overall pick 169 of 180.
+
+    Boards carry canonical codes, so this fixture uses "DST" deliberately.
+    """
+    n = 250
+    uids, positions, vor = [], [], []
+    for i in range(n):
+        uids.append(f"p{i}")
+        positions.append(["RB", "WR", "TE", "QB", "K", "DST"][i % 6])
+        vor.append(float(n - i))
+    b = pl.DataFrame({"player_uid": uids, "position": positions,
+                      "adjusted_vor": vor})
+
+    roster = draft_sim.simulate(b, _adp(b), draft_slot=4, r=r, seed=3,
+                                adp_noise_sd=6.0)
+
+    by_uid = dict(zip(uids, positions))
+    drafted = [by_uid[u] for u in roster.all_uids()]
+    assert "DST" in drafted, (
+        f"no defense was drafted despite 41 on the board; slots={roster.slots}"
+    )
+    # And it is filed under the canonical code, which is what roster_score
+    # looks the starting slot up by.
+    assert roster.slots.get("DST"), f"defense not filed under DST: {roster.slots}"

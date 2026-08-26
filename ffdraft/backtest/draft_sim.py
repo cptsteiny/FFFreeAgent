@@ -30,6 +30,7 @@ import numpy as np
 import polars as pl
 
 from ffdraft.engine import types
+from ffdraft.identity.normalize import normalize_position
 from ffdraft.scoring.rules import ScoringRules
 
 #: CAPACITY key for bench spots, used only to count how many bench picks
@@ -61,8 +62,24 @@ def pick_numbers(*, draft_slot: int, teams: int, rounds: int) -> tuple[int, ...]
 
 
 def _open_slots(r: ScoringRules) -> dict[str, int]:
-    """Remaining capacity per slot, starters from league.toml plus bench."""
-    capacity = dict(r.roster)
+    """Remaining capacity per slot, starters from league.toml plus bench.
+
+    Roster KEYS are normalised to canonical position codes, because
+    league.toml and the registry disagree on one of them: league.toml names
+    the defense slot "DEF", while `identity.normalize` maps DEF/D/ST -> "DST"
+    and the registry therefore stores "DST". Reusing `normalize_position`
+    rather than hardcoding the pair keeps one source of truth for the mapping.
+
+    Without this, `_slot_for("DST", ...)` matched no slot, every defense on
+    the board was undraftable, and the 2024 backtest board ran out of players
+    at overall pick 169 of 180 -- raising rather than silently short-drafting,
+    which is how it was caught. FLEX and the bench key are not positions and
+    pass through untouched.
+    """
+    capacity = {
+        (slot if slot == "FLEX" else normalize_position(slot)): n
+        for slot, n in r.roster.items()
+    }
     capacity[BENCH_SLOT] = r.bench_slots
     return capacity
 
@@ -114,7 +131,14 @@ def simulate(
         )
 
     uids = joined.get_column("player_uid").to_list()
-    positions = joined.get_column("position").to_list()
+    # Normalised on BOTH sides of the comparison -- the roster keys in
+    # `_open_slots` and the board's own position codes here. A board built
+    # from the registry already carries canonical codes ("DST"), but a caller
+    # passing league-flavoured ones ("DEF") must not silently make an entire
+    # position undraftable. Normalising both means the two can never drift.
+    positions = [
+        normalize_position(p) for p in joined.get_column("position").to_list()
+    ]
     vor = joined.get_column("adjusted_vor").to_list()
     adp_values = joined.get_column("adp").to_list()
 

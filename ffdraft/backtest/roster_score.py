@@ -52,6 +52,7 @@ from collections import defaultdict
 import polars as pl
 
 from ffdraft.engine import types
+from ffdraft.identity.normalize import normalize_position
 from ffdraft.scoring.engine import score_stat_line
 from ffdraft.scoring.rules import ScoringRules
 
@@ -90,8 +91,20 @@ def _starting_slots(r: ScoringRules) -> tuple[dict[str, int], int]:
     Read off `r.roster` rather than hardcoded: this league is QB1/WR2/RB1/
     TE1/FLEX2/K1/DEF1, and a conventional RB2 assumption would start a
     replacement-level back every week of the backtest.
+
+    Keys are normalised to canonical position codes for the same reason
+    `draft_sim._open_slots` does it: league.toml names the defense slot "DEF",
+    but `identity.normalize` maps DEF/D/ST -> "DST" and that is what the
+    registry stores and what `Roster.slots` is therefore keyed by. Left
+    unnormalised, `dedicated` would carry a "DEF" entry that no rostered
+    player matches, and a drafted defense would never start -- scoring 0 all
+    season while looking like a filled slot.
     """
-    dedicated = {pos: n for pos, n in r.roster.items() if pos != "FLEX"}
+    dedicated = {
+        normalize_position(pos): n
+        for pos, n in r.roster.items()
+        if pos != "FLEX"
+    }
     return dedicated, int(r.roster.get("FLEX", 0))
 
 
@@ -144,7 +157,15 @@ def score(roster: types.Roster, actuals: pl.DataFrame, r: ScoringRules) -> float
     """
     dedicated, flex_count = _starting_slots(r)
 
-    roster_positions = {pos: list(uids) for pos, uids in roster.slots.items() if uids}
+    # Normalised to match `dedicated`'s keys: a Roster built by hand (or by an
+    # older simulator) may carry league-flavoured "DEF" where the canonical
+    # code is "DST". Merged rather than overwritten so a roster carrying BOTH
+    # spellings keeps every player instead of silently dropping one group.
+    roster_positions: dict[str, list[str]] = {}
+    for pos, uids in roster.slots.items():
+        if uids:
+            key = pos if pos == "FLEX" else normalize_position(pos)
+            roster_positions.setdefault(key, []).extend(uids)
     rostered = {u for uids in roster_positions.values() for u in uids}
     if not rostered:
         return 0.0
