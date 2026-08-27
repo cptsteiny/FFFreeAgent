@@ -564,6 +564,133 @@ def backtest_pull(
     typer.echo("  Next: `ffdraft board value` to compute positional value.")
 
 
+@backtest_app.command("run")
+def backtest_run(
+    season: list[int] = typer.Option(
+        ...,
+        "--season",
+        help=(
+            "Backtest season(s) to sweep. Repeatable. REQUIRED -- 2026 has no"
+            " actuals and is not a backtest season, so there is no safe"
+            " default to fall back on."
+        ),
+    ),
+    strategy: list[str] = typer.Option(
+        ...,
+        "--strategy",
+        help=(
+            "Replacement-level strategy to compare. Repeatable:"
+            " worst_starter, man_games, adp_cutoff. REQUIRED -- comparing"
+            " them is the point of the sweep."
+        ),
+    ),
+    lambda_pair: list[str] = typer.Option(
+        ...,
+        "--lambda",
+        help=(
+            "A lambda grid point as EARLY:LATE, e.g. '0:0' for the"
+            " ship-lambda=0 posture or '-0.5:0.5' for a live one. Repeatable."
+            " REQUIRED -- no lambda is defaulted anywhere in this project."
+        ),
+    ),
+    seed: list[int] = typer.Option(
+        ...,
+        "--seed",
+        help=(
+            "Draft seed(s). Repeatable. REQUIRED -- a backtest that cannot"
+            " name its seed cannot be replayed."
+        ),
+    ),
+) -> None:
+    """Sweep seasons x 12 draft slots x strategies x lambda grid x seeds.
+
+    Writes `backtest_results` and prints the base `run_id`. This is the table
+    Task 15 reads to decide which baseline strategy ships and whether the
+    lambda risk posture ships at all.
+
+    EVERY AXIS IS REQUIRED AND NOTHING IS DEFAULTED. Spec 6.1 forbids a
+    default strategy and a default lambda before the backtest reports, and
+    this is the command that produces that report -- so silently supplying
+    either here would be the unvalidated choice the rule exists to prevent,
+    arriving inside the very run meant to validate it. `--season` is required
+    for a different reason: 2026 has no actuals, so a "newest season" default
+    would sweep a season with nothing to score against and return zeros for
+    every strategy alike.
+
+    THE RETURNED run_id IS A PREFIX, NOT THE ROW KEY. `backtest_results`'
+    primary key excludes `seed`, so each seed's rows are written under
+    `{run_id}-s{seed}`; the `seed` column still carries the real seed. Select
+    a whole sweep with `run_id LIKE '<run_id>%'`. See the runner's module
+    docstring for the DDL constraint behind this.
+
+    Thin caller: all the real work lives in ffdraft.backtest.runner.run so it
+    stays reachable by tests without going through CliRunner (DEFERRED 3.1).
+    """
+    from ffdraft.backtest import runner as backtest_runner
+
+    cfg, con = _ctx()
+
+    if not cfg.league_toml.exists():
+        typer.echo("league.toml not found -- cannot backtest without scoring rules.")
+        raise typer.Exit(1)
+    r = rules.load_rules(cfg.league_toml)
+
+    # Parsed here rather than accepting two parallel --lambda-early/--lambda-late
+    # lists: those could be given different lengths, and the pairing would then
+    # be silently invented. A single EARLY:LATE token cannot be half-specified.
+    profiles: list[engine_types.RiskProfile] = []
+    rounds = r.draft_pool_size() // r.teams
+    for token in lambda_pair:
+        try:
+            early_s, late_s = token.split(":")
+            early, late = float(early_s), float(late_s)
+        except ValueError as exc:
+            typer.echo(
+                f"cannot parse --lambda {token!r}: expected EARLY:LATE, e.g."
+                " '-0.5:0.5' or '0:0'"
+            )
+            raise typer.Exit(1) from exc
+        # `enabled=False` ONLY for the exact zero point, where it is
+        # algebraically the identity anyway. Any non-zero pair is a real
+        # posture under test and must actually be applied.
+        profiles.append(
+            engine_types.RiskProfile(
+                early, late, rounds, enabled=not (early == 0.0 and late == 0.0)
+            )
+        )
+
+    try:
+        run_id = backtest_runner.run(
+            con, r, seasons=tuple(season), strategies=tuple(strategy),
+            profiles=tuple(profiles), seeds=tuple(seed), cfg=cfg,
+        )
+    except ValueError as exc:
+        # Every fail-closed condition the runner raises: an unknown strategy,
+        # an empty axis, a season with no projections / no actuals / no ADP,
+        # and the two primary-key collisions. Each message names its own
+        # remedy, so it is reported readably rather than as a raw traceback.
+        typer.echo("Cannot run the backtest:")
+        typer.echo(f"  {exc}")
+        raise typer.Exit(1) from exc
+
+    written = con.execute(
+        "SELECT count(*) FROM backtest_results WHERE run_id LIKE ?",
+        [f"{run_id}%"],
+    ).fetchone()[0]
+
+    typer.echo(f"run_id {run_id}")
+    typer.echo(
+        f"  {written} row(s): {len(season)} season(s) x {r.teams} draft slots"
+        f" x {len(strategy)} strategy(ies) x {len(profiles)} lambda point(s)"
+        f" x {len(seed)} seed(s)"
+    )
+    typer.echo(
+        f"  rows are keyed '{run_id}-s<seed>' -- select the whole sweep with"
+        f" run_id LIKE '{run_id}%'"
+    )
+    typer.echo("  Next: Task 15 reads backtest_results to choose the default.")
+
+
 @identity_app.command("resolve")
 def identity_resolve() -> None:
     """Build player_xref from every configured source and log every decision.

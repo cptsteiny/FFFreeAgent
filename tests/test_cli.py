@@ -957,3 +957,133 @@ def test_projections_pull_summary_reports_the_duplicate_id_skip(monkeypatch):
     assert result.exit_code == 0, result.stdout
     assert "4 skipped: no player_xref entry" in result.stdout
     assert "2 skipped" in result.stdout and "duplicate" in result.stdout.lower()
+
+
+# ---------------------------------------------------------------------------
+# `ffdraft backtest run` -- Task 14's sweep. Thin caller (DEFERRED 3.1), so
+# these tests pin the CLI's own contract: nothing is defaulted, the EARLY:LATE
+# lambda token is parsed rather than invented, and the runner's fail-closed
+# messages reach the operator instead of a traceback.
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "missing, args",
+    [
+        ("--season", ["--strategy", "worst_starter", "--lambda", "0:0",
+                      "--seed", "1"]),
+        ("--strategy", ["--season", "2025", "--lambda", "0:0", "--seed", "1"]),
+        ("--lambda", ["--season", "2025", "--strategy", "worst_starter",
+                      "--seed", "1"]),
+        ("--seed", ["--season", "2025", "--strategy", "worst_starter",
+                    "--lambda", "0:0"]),
+    ],
+)
+def test_backtest_run_requires_every_sweep_axis(missing, args):
+    """NOTHING IS DEFAULTED (spec 6.1). This is the command that produces the
+    report which earns the project its first default strategy and lambda, so
+    supplying either silently here would be the unvalidated choice the rule
+    exists to prevent -- inside the very run meant to validate it.
+
+    `--season` is required for a separate reason: 2026 has no actuals, so a
+    "newest season" default would sweep a season with nothing to score
+    against and return zeros for every strategy alike.
+    """
+    result = runner.invoke(app, ["backtest", "run", *args])
+    assert result.exit_code != 0
+    assert missing in result.stdout or missing in str(result.output)
+
+
+def test_backtest_run_rejects_a_malformed_lambda_token():
+    """A lambda grid point is EARLY:LATE and both halves are required. Two
+    parallel --lambda-early/--lambda-late lists could be given different
+    lengths and the pairing would then be silently invented; one token
+    cannot be half-specified. A token that does not parse must name the
+    expected shape rather than raise."""
+    _REPO_LEAGUE_TOML_COPY = Path("league.toml")
+    _REPO_LEAGUE_TOML_COPY.write_text(
+        _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    result = runner.invoke(app, [
+        "backtest", "run", "--season", "2025", "--strategy", "worst_starter",
+        "--lambda", "not-a-pair", "--seed", "1",
+    ])
+
+    assert result.exit_code != 0
+    assert "EARLY:LATE" in result.stdout
+
+
+def test_backtest_run_reports_the_runners_fail_closed_message(monkeypatch):
+    """The runner raises ValueError with a message naming its own remedy for
+    every degraded input (no projections, no actuals, no ADP, an unknown
+    strategy, a primary-key collision). The operator must see that message,
+    not a traceback -- and the command must exit non-zero."""
+    _REPO_LEAGUE_TOML_COPY = Path("league.toml")
+    _REPO_LEAGUE_TOML_COPY.write_text(
+        _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    from ffdraft.backtest import runner as backtest_runner
+
+    def _boom(*args, **kwargs):
+        raise ValueError("no projection_ensemble rows for season 2025")
+
+    monkeypatch.setattr(backtest_runner, "run", _boom)
+
+    result = runner.invoke(app, [
+        "backtest", "run", "--season", "2025", "--strategy", "worst_starter",
+        "--lambda", "0:0", "--seed", "1",
+    ])
+
+    assert result.exit_code != 0
+    assert "no projection_ensemble rows" in result.stdout
+    assert "Traceback" not in result.stdout
+
+
+def test_backtest_run_passes_the_parsed_lambda_grid_through(monkeypatch):
+    """The EARLY:LATE tokens must arrive at the runner as real RiskProfiles,
+    with `enabled` False ONLY at the exact zero point -- where apply_risk is
+    algebraically the identity anyway. A non-zero posture arriving disabled
+    would silently sweep lambda=0 under a label claiming otherwise, and every
+    row of the grid would tie."""
+    _REPO_LEAGUE_TOML_COPY = Path("league.toml")
+    _REPO_LEAGUE_TOML_COPY.write_text(
+        _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    from ffdraft.backtest import runner as backtest_runner
+
+    seen = {}
+
+    def _capture(con, r, *, seasons, strategies, profiles, seeds, cfg=None):
+        seen.update(seasons=seasons, strategies=strategies,
+                    profiles=profiles, seeds=seeds)
+        return "abc123"
+
+    monkeypatch.setattr(backtest_runner, "run", _capture)
+
+    result = runner.invoke(app, [
+        "backtest", "run", "--season", "2024", "--season", "2025",
+        "--strategy", "worst_starter", "--strategy", "man_games",
+        "--lambda", "0:0", "--lambda", "-0.5:0.5",
+        "--seed", "7", "--seed", "8",
+    ])
+
+    assert result.exit_code == 0, result.stdout
+    assert seen["seasons"] == (2024, 2025)
+    assert seen["strategies"] == ("worst_starter", "man_games")
+    assert seen["seeds"] == (7, 8)
+
+    flat, live = seen["profiles"]
+    assert (flat.lambda_early, flat.lambda_late) == (0.0, 0.0)
+    assert flat.enabled is False
+    assert (live.lambda_early, live.lambda_late) == (-0.5, 0.5)
+    assert live.enabled is True, (
+        "a non-zero lambda posture arrived DISABLED -- the grid would sweep"
+        " lambda=0 twice under two different labels"
+    )
+
+    # The base run_id is surfaced, and so is how to select the sweep with it.
+    assert "abc123" in result.stdout
+    assert "abc123%" in result.stdout
