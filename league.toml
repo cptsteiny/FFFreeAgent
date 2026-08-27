@@ -179,6 +179,33 @@ baseline_strategy = "adp_cutoff"
 # next design question. This is not "ensembling does not work".
 ensemble_vs_single_source = "ensemble_loses_to_sleeper"
 
+# THE RESPONSE TO THAT NEGATIVE RESULT (user ruling 2026-08-27): KEEP THE
+# EQUAL-WEIGHT ENSEMBLE ANYWAY. This is a deliberate, informed decision, not
+# an oversight -- the board ships a source mix measured to lose to Sleeper
+# alone by 170.51 points on the balanced panel, with eyes open.
+#
+# A WEIGHTED ensemble was investigated before this was decided, and it does
+# not pay. There IS a real per-source accuracy signal (Sleeper is the most
+# accurate source in 3 of 4 seasons on a common player set, and the ranking
+# HOLDS out-of-sample in 3 of 4 leave-one-season-out folds). But on the draft
+# metric, weights fit out-of-sample come out near-uniform (0.28-0.38 vs
+# uniform 0.333) and plain inverse-MAE is WORSE than equal weight (-15.22).
+# Sharpening the weights (inverse-MAE^p) improves it monotonically --
+# p=1 -> -15.22, p=4 -> +37.72, p=10 -> +146.39 against equal weight -- but it
+# converges on sleeper-alone FROM BELOW and never overtakes it (-185.73,
+# -132.79, -24.12). At the limit, winner-take-all IS sleeper alone.
+#
+# So a weighting parameter is machinery that, tuned optimally, reproduces a
+# one-line source choice while adding a fitted per-source weight, a sharpening
+# hyperparameter, and an obligation to refit as vendors change. Not built.
+#
+# RE-ASSESS WHEN EITHER HAPPENS:
+#   1. a new source with HISTORICAL projections is added, or
+#   2. 2026 actuals land -- that gives a three-source season with actuals, so
+#      this whole comparison can be re-run on data none of it was fit on.
+# Sleeper's edge is measured over 3-4 seasons, and the 2023 fold does flip
+# (on a 53-player common set). It is not guaranteed to persist.
+
 # --- Decision 2: the risk posture (lambda) ---------------------------------
 # DISABLED -- and unlike the previous run, this is now a MEASURED REJECTION
 # rather than an untestable one. The backfill made lambda live: it moved the
