@@ -697,6 +697,56 @@ def test_a_duplicated_seed_is_refused(cfg, con, r):
 
 
 @pytest.mark.parametrize(
+    "axis,dupe",
+    [
+        ("seasons", (SEASON, SEASON)),
+        ("strategies", ("worst_starter", "worst_starter")),
+        ("seeds", (4, 4)),
+    ],
+)
+def test_a_duplicated_sweep_axis_is_refused(cfg, con, r, axis, dupe):
+    """EVERY primary-key axis is duplicate-checked, not just `seeds`.
+
+    `backtest_results`' primary key is (run_id, season, draft_slot, strategy,
+    lambda_early, lambda_late). `seasons` and `strategies` are both in it, so
+    passing either one twice collides exactly as a duplicated seed does --
+    `--season 2025 --season 2025` is plausible operator error.
+
+    MEASURED before the guard covered them: `seasons=(2025, 2025)` computed the
+    ENTIRE sweep, then raised a raw `duckdb.ConstraintException` ("duplicate
+    key ... violates primary key") from the bulk insert at the very end, having
+    already persisted a full 240-row board to `player_value` on the way. Worse,
+    the CLI handler at `ffdraft/cli.py` catches only `ValueError`, so it
+    escaped the command as an unhandled traceback rather than the readable
+    "Cannot run the backtest:" message every other fail-closed condition gets.
+
+    So it must raise UP FRONT, as a `ValueError`, before any board is built --
+    which is also what leaves `player_value` clean.
+    """
+    _seed_one_season(con, cfg)
+    kwargs = {
+        "seasons": (SEASON,),
+        "strategies": ("worst_starter",),
+        "profiles": LAMBDA_GRID[:1],
+        "seeds": (1,),
+    }
+    kwargs[axis] = dupe
+
+    with pytest.raises(ValueError, match="duplicate"):
+        runner.run(con, r, cfg=cfg, **kwargs)
+
+    # Nothing was written and nothing was even priced -- the raise beat the
+    # first `board.build`, so no half-finished board is left on disk.
+    assert con.execute(
+        "SELECT count(*) FROM backtest_results"
+    ).fetchone()[0] == 0
+    assert con.execute("SELECT count(*) FROM player_value").fetchone()[0] == 0, (
+        "a doomed sweep priced and persisted a board before discovering the"
+        " duplicate axis it could never write"
+    )
+
+
+@pytest.mark.parametrize(
     "axis",
     ["seasons", "strategies", "profiles", "seeds"],
 )
@@ -778,4 +828,74 @@ def test_a_bad_strategy_late_in_the_list_is_caught_before_any_board_is_built(
     assert con.execute("SELECT count(*) FROM player_value").fetchone()[0] == 0, (
         "a doomed sweep priced and persisted a board before discovering the"
         " strategy it could never run"
+    )
+
+
+def test_each_swept_strategy_prices_off_its_own_board(cfg, con, r):
+    """THE SWEPT `strategy` MUST REACH `board.build`, and nothing else here
+    could tell you if it did not.
+
+    The sweep's whole purpose is to let Task 15 choose a baseline by comparing
+    strategies. If the runner recorded each row's own `strategy` label but
+    priced every one of them off a SINGLE board -- e.g. `board.build(...,
+    strategy="worst_starter")` with the loop variable dropped -- the table
+    would come back full, plausible, correctly shaped, and every strategy would
+    tie. Task 15 would then "discover" that the choice of baseline does not
+    matter. That is the worst available failure: a believable wrong answer.
+
+    MEASURED, and this is why the assertion below is on `player_value` rather
+    than on `roster_points`. On this fixture the two strategies' boards really
+    do diverge -- `man_games` and `worst_starter` disagree on preference order
+    from index 12 -- but the drafted ROSTERS come back identical at every one
+    of the 12 slots, because the divergence is a reordering among players who
+    all get taken anyway. So `roster_points` is equal by strategy here no
+    matter what the runner does, and any assertion phrased on the score would
+    be algebraically incapable of failing. (At lambda = +/-40 exactly one cell,
+    slot 1, swaps one TE -- far too thin a thread to hang a guard on.)
+
+    `board.build` WRITES `player_value`, keyed by `(player_uid, season, as_of,
+    baseline_strategy)` and delete-then-inserted per strategy, so the set of
+    `baseline_strategy` values left behind is a direct, durable record of which
+    strategies were actually priced. That is the observable this test uses.
+
+    MUTATION-PROVEN: replacing `strategy=strategy` with a hardcoded
+    `strategy="worst_starter"` at the runner's `board.build` call leaves every
+    other test in this file green and fails only this one.
+    """
+    _seed_one_season(con, cfg)
+
+    strategies = ("worst_starter", "man_games")
+    runner.run(
+        con, r, seasons=(SEASON,), strategies=strategies,
+        profiles=LAMBDA_GRID[:1], seeds=(7,), cfg=cfg,
+    )
+
+    priced = [
+        row[0] for row in con.execute(
+            "SELECT DISTINCT baseline_strategy FROM player_value"
+            " WHERE season = ? ORDER BY 1",
+            [SEASON],
+        ).fetchall()
+    ]
+    assert priced == sorted(strategies), (
+        f"the sweep priced boards for {priced!r} but swept {list(strategies)!r}"
+        f" -- a strategy that never reached board.build was still recorded as"
+        f" its own row in backtest_results"
+    )
+
+    # NOT VACUOUS. The guard above is only meaningful if the two boards are
+    # genuinely different objects; if `worst_starter` and `man_games` happened
+    # to price identically on this fixture, the sweep would be comparing a
+    # strategy against itself and the row count would still be right.
+    values = {
+        strategy: con.execute(
+            "SELECT player_uid, vor FROM player_value"
+            " WHERE season = ? AND baseline_strategy = ? ORDER BY player_uid",
+            [SEASON, strategy],
+        ).fetchall()
+        for strategy in strategies
+    }
+    assert values["worst_starter"] != values["man_games"], (
+        "precondition failed: the two swept strategies priced identically, so"
+        " this test cannot distinguish one board from two"
     )

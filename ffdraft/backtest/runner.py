@@ -407,8 +407,9 @@ def run(
     RNG state.
 
     Raises before writing anything on: an unknown strategy, an empty sweep
-    axis, a season with no projections, a season with no actuals, and a season
-    with no ADP snapshot.
+    axis, a duplicated `seasons` / `strategies` / `seeds` entry, two profiles
+    sharing a lambda pair, a season with no projections, a season with no
+    actuals, and a season with no ADP snapshot.
     """
     if cfg is None:
         cfg = load_config()
@@ -431,12 +432,23 @@ def run(
     for strategy in strategies:
         types.validate_strategy(strategy)
 
-    if len(set(seeds)) != len(seeds):
-        # A duplicated seed produces two identical rows under the same
-        # {base}-s{seed} run_id, which collides on the primary key. Caught
-        # here with a message that names the cause rather than surfacing as a
-        # raw DuckDB ConstraintException halfway through the sweep.
-        raise ValueError(f"seeds contains duplicates: {seeds!r}")
+    # EVERY axis that lands in a primary-key column is duplicate-checked, and
+    # for one reason: `backtest_results`' PK is (run_id, season, draft_slot,
+    # strategy, lambda_early, lambda_late). `season` and `strategy` are both in
+    # it, and `seed` reaches it through the `{base}-s{seed}` run_id -- so a
+    # repeat on ANY of the three emits two rows with the same key.
+    #
+    # Left unguarded the collision is not caught until `_write_results`, i.e.
+    # after the ENTIRE sweep has been computed. MEASURED with `seasons=(2025,
+    # 2025)`: a raw `duckdb.ConstraintException` out of the bulk insert, with a
+    # full 240-row board already persisted to `player_value` -- and `cli.py`'s
+    # handler catches only `ValueError`, so it escaped the command as an
+    # unhandled traceback. `--season 2025 --season 2025` is plausible operator
+    # error, so it fails closed here, up front, with the axis named.
+    for name, axis in (("seasons", seasons), ("strategies", strategies),
+                       ("seeds", seeds)):
+        if len(set(axis)) != len(axis):
+            raise ValueError(f"{name} contains duplicates: {axis!r}")
 
     lambda_points = [(p.lambda_early, p.lambda_late) for p in profiles]
     if len(set(lambda_points)) != len(lambda_points):
