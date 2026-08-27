@@ -736,6 +736,7 @@ def backtest_report(
         verdict = analysis.risk_verdict(con, run_id, r=r)
         folds = analysis.risk_detail(con, run_id)
         sources = analysis.ensemble_vs_single_source(con, run_id)
+        per_slot = analysis.baseline_per_slot(con, run_id)
     except ValueError as exc:
         # Every fail-closed condition analysis raises: an unknown run_id, a
         # sweep with no lambda=0 baseline, fewer than two seasons, a season
@@ -782,6 +783,31 @@ def backtest_report(
                     "      NOTE: the margin is INSIDE the spread -- these"
                     " strategies are not separated by this backtest."
                 )
+
+    # THE PER-SLOT PICTURE, and why it is printed right here. When the pooled
+    # margin lands inside the spread (as it does on the shipped run), the
+    # pooled table alone does not justify the winner -- so the seat-by-seat
+    # record is the stronger half of the evidence and must be shown next to
+    # the weaker half, not left for a reader to recompute. You draft from ONE
+    # seat, not from the average of twelve.
+    slots_won: dict[str, int] = {}
+    for row in per_slot.filter(pl.col("is_slot_best")).iter_rows(named=True):
+        slots_won[row["strategy"]] = slots_won.get(row["strategy"], 0) + 1
+    total_slots = per_slot["draft_slot"].n_unique()
+
+    typer.echo(
+        "\n   PER-SLOT (each draft seat scored separately; you draft from one"
+        " seat, not the average):"
+    )
+    for strategy, won in sorted(
+        slots_won.items(), key=lambda kv: (-kv[1], kv[0])
+    ):
+        typer.echo(f"      {strategy:<14} best in {won} of {total_slots} slots")
+    for strategy in frame["strategy"].to_list():
+        if strategy not in slots_won:
+            typer.echo(
+                f"      {strategy:<14} best in 0 of {total_slots} slots"
+            )
 
     typer.echo("\n2. RISK POSTURE (lambda) -- fit on n-1 seasons, scored on the")
     typer.echo("   held-out season, rotated. Spec 5.6's guard.")

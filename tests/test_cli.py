@@ -1087,3 +1087,112 @@ def test_backtest_run_passes_the_parsed_lambda_grid_through(monkeypatch):
     # The base run_id is surfaced, and so is how to select the sweep with it.
     assert "abc123" in result.stdout
     assert "abc123%" in result.stdout
+
+
+def test_backtest_report_shows_the_per_slot_breakdown(cfg, monkeypatch):
+    """The per-slot argument must reach the OPERATOR, not just the API.
+
+    The pooled margin that crowned the shipped default is 0.076x its own
+    spread -- inside the noise -- so the pooled table alone does not justify
+    the winner. What justifies it is that it won 11 of 12 draft slots, and
+    you draft from one seat rather than from the average of twelve. A report
+    that prints only the pooled means shows the WEAKER half of the evidence
+    and hides the stronger, leaving the operator to take the default on faith.
+
+    `baseline_per_slot` already computes this; this pins that `backtest
+    report` actually surfaces it.
+    """
+    import shutil
+
+    import polars as pl
+
+    from ffdraft.backtest import analysis
+    from ffdraft.engine import types as engine_types
+
+    shutil.copy(_REPO_LEAGUE_TOML, cfg.league_toml)
+
+    per_slot = pl.DataFrame(
+        {
+            "draft_slot": [1, 1, 2, 2],
+            "strategy": ["man_games", "worst_starter"] * 2,
+            "mean_roster_points": [110.0, 100.0, 90.0, 100.0],
+            "sd_roster_points": [1.0, 1.0, 1.0, 1.0],
+            "n": [4, 4, 4, 4],
+            "is_slot_best": [True, False, False, True],
+        }
+    )
+    monkeypatch.setattr(
+        analysis, "baseline_per_slot", lambda con, run_id: per_slot
+    )
+    monkeypatch.setattr(
+        analysis,
+        "select_baseline",
+        lambda con, run_id: (
+            "man_games",
+            pl.DataFrame(
+                {
+                    "strategy": ["man_games", "worst_starter"],
+                    "mean_roster_points": [110.0, 100.0],
+                    "sd_roster_points": [1.0, 1.0],
+                    "min_roster_points": [90.0, 100.0],
+                    "max_roster_points": [110.0, 100.0],
+                    "n": [8, 8],
+                }
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        analysis,
+        "evaluate_risk",
+        lambda con, run_id, r=None: engine_types.RiskProfile(
+            lambda_early=0.0, lambda_late=0.0, rounds=15, enabled=False
+        ),
+    )
+    monkeypatch.setattr(
+        analysis, "risk_verdict", lambda con, run_id, r=None: "inapplicable"
+    )
+    monkeypatch.setattr(
+        analysis,
+        "risk_detail",
+        lambda con, run_id: pl.DataFrame(
+            {
+                "held_out_season": [2022],
+                "fitted_lambda_early": [0.0],
+                "fitted_lambda_late": [0.0],
+                "train_mean": [100.0],
+                "held_out_fitted": [100.0],
+                "held_out_zero": [100.0],
+                "margin": [0.0],
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        analysis,
+        "ensemble_vs_single_source",
+        lambda con, run_id: pl.DataFrame(
+            {
+                "season": [2022],
+                "sources": [["fantasypros"]],
+                "source_count": [1],
+                "has_actuals": [True],
+                "comparable": [False],
+                "reason": ["single source"],
+            }
+        ),
+    )
+
+    result = runner.invoke(app, ["backtest", "report", "--run-id", "whatever"])
+
+    assert result.exit_code == 0, result.stdout
+    out = result.stdout
+
+    # The COUNT is the claim: the winner took 1 of the 2 seats in this
+    # fixture. A report that prints only pooled means cannot show this, and
+    # asserting on the bare word "slot" would pass on the pooled section's
+    # own prose -- so pin the tally and the losing seat explicitly.
+    assert "1 of 2" in out
+    # Slot 2 is won by worst_starter, so the breakdown must not read as a
+    # clean sweep for the pooled winner.
+    assert "worst_starter" in out
+    lowered = out.lower()
+    assert "per-slot" in lowered or "per slot" in lowered or "seat" in lowered

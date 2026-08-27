@@ -89,6 +89,49 @@ def _mean_sd(values: list[float]) -> tuple[float, float | None]:
     return mean, sd
 
 
+def _require_balanced_panel(cells: dict[str, set[tuple]]) -> None:
+    """Every strategy must have been measured over THE SAME cells, or raise.
+
+    This is the same posture `_folds` already takes when a season is missing a
+    lambda point the others have, applied to the baseline question -- and it
+    was missing, which is a live hazard rather than a theoretical one. Pooling
+    "compares like with like" ONLY if the panel is balanced; if it is not,
+    `select_baseline` happily crowns whichever strategy happened to be measured
+    on the easier cells, and the string it returns is transcribed into
+    league.toml as the project default.
+
+    MEASURED before this guard existed: a strategy present in ONE cell scoring
+    200.0 beat a strategy present in 48 cells scoring 100.0, and the returned
+    frame carried n=1 beside n=48 with nothing marking the result as
+    incomparable. `runner.run` writes densely, so a hole here means a
+    partially-written or hand-edited table -- report it, do not average over it.
+
+    The check is on the CELL KEYS `(season, slot, seed, lambda_early,
+    lambda_late)`, not on the counts: two strategies swept over disjoint halves
+    of the draft board carry identical `n` while being measured on completely
+    different seats, and an `n`-only check would wave that through.
+    """
+    if len(cells) < 2:
+        return
+    reference = sorted(cells)[0]
+    expected = cells[reference]
+    for strategy in sorted(cells):
+        if cells[strategy] != expected:
+            only_here = len(cells[strategy] - expected)
+            only_there = len(expected - cells[strategy])
+            raise ValueError(
+                f"strategies were measured over different cells -- refusing to"
+                f" pool them: {strategy!r} has {len(cells[strategy])} cell(s)"
+                f" and {reference!r} has {len(expected)}"
+                f" ({only_here} unique to {strategy!r},"
+                f" {only_there} unique to {reference!r}). A mean over a"
+                f" different (season, draft_slot, seed, lambda) set is not"
+                f" comparable to another, and the winner here is recorded as"
+                f" the project default. Re-run the sweep so every strategy"
+                f" covers the whole grid."
+            )
+
+
 def select_baseline(
     con: duckdb.DuckDBPyConnection, run_id: str
 ) -> tuple[str, pl.DataFrame]:
@@ -111,12 +154,20 @@ def select_baseline(
 
     Ties are broken by name so the recorded default is reproducible rather
     than dependent on dict ordering.
+
+    THE PANEL MUST BE BALANCED, and that is now ASSERTED rather than assumed --
+    see `_require_balanced_panel`.
     """
     rows = _require_rows(con, run_id)
 
     by_strategy: dict[str, list[float]] = {}
-    for _season, _slot, strategy, _le, _ll, points, _seed in rows:
+    cells: dict[str, set[tuple]] = {}
+    for season, slot, strategy, le, ll, points, seed in rows:
         by_strategy.setdefault(strategy, []).append(float(points))
+        cells.setdefault(strategy, set()).add(
+            (int(season), int(slot), int(seed), float(le), float(ll))
+        )
+    _require_balanced_panel(cells)
 
     records = []
     for strategy in sorted(by_strategy):
@@ -151,6 +202,80 @@ def select_baseline(
     )[0]
 
     return best["strategy"], frame
+
+
+def baseline_per_slot(
+    con: duckdb.DuckDBPyConnection, run_id: str
+) -> pl.DataFrame:
+    """Decision 1's REAL justification: the same comparison, seat by seat.
+
+    *** THIS IS THE ARGUMENT THAT ACTUALLY CARRIED THE SHIPPED DEFAULT. ***
+
+    On the real sweep the pooled margin between `man_games` and
+    `worst_starter` is 27.36 points against a spread of 358.41 -- 0.076x the
+    winner's own dispersion, i.e. WELL inside the noise. What separates them is
+    consistency across draft position: `man_games` beat `worst_starter` in 11
+    of 12 draft slots. You draft from ONE seat, not from the average of twelve,
+    so the seat-by-seat picture is the claim being made about the default.
+
+    That claim was computed by hand for the Task 15 report and lived nowhere in
+    shipped code, which meant a later task could not reproduce the justification
+    for the default it inherited without redoing the arithmetic. It is a
+    separate function rather than an extra column on `select_baseline` because
+    that signature is published in the plan and consumed elsewhere; a decision
+    function and its supporting evidence should not be forced through one
+    return type.
+
+    One row per (draft_slot, strategy), pooled over seasons, seeds and lambda
+    points -- the same pooling `select_baseline` does, minus the slot axis.
+    `is_slot_best` is per SLOT, not global: the count over that column IS the
+    "11 of 12" claim, so a flag computed against the pooled maximum would
+    quietly change the number that justifies the default.
+
+    Ties within a slot go to the lexicographically first strategy, matching
+    `select_baseline`, so the count is reproducible.
+
+    `sd_roster_points` is null, never 0.0, for a slot measured once.
+    """
+    rows = _require_rows(con, run_id)
+
+    by_cell: dict[tuple[int, str], list[float]] = {}
+    for _season, slot, strategy, _le, _ll, points, _seed in rows:
+        by_cell.setdefault((int(slot), strategy), []).append(float(points))
+
+    # Per slot, the winning MEAN -- computed before the records are built so
+    # `is_slot_best` is decided against the other strategies AT THAT SEAT.
+    means = {key: statistics.fmean(vals) for key, vals in by_cell.items()}
+    best_at: dict[int, tuple[float, str]] = {}
+    for (slot, strategy), mean in means.items():
+        current = best_at.get(slot)
+        if current is None or (-mean, strategy) < (-current[0], current[1]):
+            best_at[slot] = (mean, strategy)
+
+    records = []
+    for slot, strategy in sorted(by_cell):
+        values = by_cell[(slot, strategy)]
+        mean, sd = _mean_sd(values)
+        records.append({
+            "draft_slot": slot,
+            "strategy": strategy,
+            "mean_roster_points": mean,
+            "sd_roster_points": sd,
+            "n": len(values),
+            "is_slot_best": best_at[slot][1] == strategy,
+        })
+
+    return pl.DataFrame(
+        records,
+        schema={
+            "draft_slot": pl.Int64,
+            "strategy": pl.Utf8,
+            "mean_roster_points": pl.Float64,
+            "sd_roster_points": pl.Float64,
+            "n": pl.Int64,
+            "is_slot_best": pl.Boolean,
+        },
+    ).sort(["draft_slot", "mean_roster_points"], descending=[False, True])
 
 
 def _lambda_means(

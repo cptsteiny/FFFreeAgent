@@ -536,3 +536,390 @@ def test_a_lambda_that_was_applied_and_won_is_reported_as_accepted(cfg, con):
 
     assert analysis.evaluate_risk(con, RUN).enabled is True
     assert analysis.risk_verdict(con, RUN) == "accepted"
+
+
+# --------------------------------------------------------------------------
+# Review fixes: the guards and statistics that were unpinned.
+#
+# Every test below exists because a specific mutation of shipped code left the
+# whole module green. The mutation is named in each docstring, and each was
+# applied, run RED, and restored. A guard that cannot fail is worse than no
+# guard -- this project has shipped nine defects past a green suite.
+# --------------------------------------------------------------------------
+
+
+def test_select_baseline_refuses_strategies_measured_over_different_cells(cfg, con):
+    """I-1: the unbalanced-panel guard, which `select_baseline` did not have.
+
+    `_folds` already refuses to compare folds computed over different lambda
+    grids. `select_baseline` pooled whatever rows existed per strategy with no
+    equivalent check, and the string it returns is transcribed into
+    league.toml as the project default.
+
+    MEASURED before the fix: 'aaa' over 48 cells at 100.0 and 'zzz' over ONE
+    cell at 200.0 returned winner='zzz' -- a strategy crowned on n=1 over one
+    measured on n=48, with nothing in the frame flagging it. Pooling compares
+    like with like only if the panel IS balanced, so the balance must be
+    asserted rather than assumed.
+    """
+    dense = _rows(lambda *a: 100.0, strategies=("aaa",), seasons=(2022,))
+    # `zzz` is measured in exactly ONE cell, and wins it hugely.
+    sparse = [
+        [f"{RUN}-s1", 2022, 1, "zzz", 0.0, 0.0, 200.0, 1, RAN_AT],
+    ]
+    _bulk_insert(con, dense + sparse)
+
+    with pytest.raises(ValueError, match="different|same|cell|unbalanced"):
+        analysis.select_baseline(con, RUN)
+
+
+def test_select_baseline_refuses_a_panel_with_the_same_n_but_different_cells(cfg, con):
+    """The same guard, against the case an `n`-only check would miss.
+
+    Two strategies can carry the SAME number of rows while having been measured
+    on different seats: `aaa` on slots 1-6 and `zzz` on slots 7-12 both give
+    n=24, and pooling them compares an average over the front of the draft
+    against an average over the back. Equal counts are not a balanced panel, so
+    the guard compares the CELL KEYS, not the totals.
+    """
+    def points(season, strategy, lam, slot, seed):
+        return 100.0
+
+    front = _rows(points, strategies=("aaa",), slots=range(1, 7))
+    back = _rows(points, strategies=("zzz",), slots=range(7, 13))
+    _bulk_insert(con, front + back)
+
+    with pytest.raises(ValueError, match="different|same|cell|unbalanced"):
+        analysis.select_baseline(con, RUN)
+
+
+def test_select_baseline_reports_a_balanced_panel_normally(cfg, con):
+    """The other side of I-1's guard: a balanced panel must still work.
+
+    A guard that rejects everything is not a guard, it is an outage. The real
+    sweep has all three strategies at n=1008 and must be unaffected, so this
+    pins that the balanced case passes through.
+    """
+    means = {"worst_starter": 100.0, "man_games": 130.0}
+
+    def points(season, strategy, lam, slot, seed):
+        return means[strategy]
+
+    _bulk_insert(con, _rows(points, strategies=tuple(means)))
+
+    winner, frame = analysis.select_baseline(con, RUN)
+    assert winner == "man_games"
+    assert set(frame["n"]) == {48}
+
+
+def test_select_baseline_ranks_on_the_mean_not_the_median(cfg, con):
+    """I-2: the plan's named "highest MEAN" test did not pin the mean.
+
+    MEASURED: mutating `statistics.fmean` -> `statistics.median` in `_mean_sd`
+    left all 16 tests green, because every baseline fixture used
+    constant-per-strategy or symmetric values, so mean and median coincided by
+    construction. A test named for a statistic that any other statistic also
+    passes has not pinned it.
+
+    Here `man_games` is deliberately SKEWED: 11 of 12 slots score 100 and one
+    scores 460, giving mean 130 and median 100. `worst_starter` is a flat 110,
+    so mean and median DISAGREE about the winner -- mean says `man_games`
+    (130 > 110), median says `worst_starter` (110 > 100).
+    """
+    def points(season, strategy, lam, slot, seed):
+        if strategy == "worst_starter":
+            return 110.0
+        return 460.0 if slot == 12 else 100.0
+
+    _bulk_insert(con, _rows(points, strategies=("worst_starter", "man_games")))
+
+    winner, frame = analysis.select_baseline(con, RUN)
+
+    got = dict(zip(frame["strategy"], frame["mean_roster_points"]))
+    assert got["man_games"] == pytest.approx(130.0), "the MEAN, not the median"
+    assert got["worst_starter"] == pytest.approx(110.0)
+    # The median of man_games is 100.0, i.e. it would LOSE under a median.
+    assert winner == "man_games"
+
+
+def test_select_baseline_reports_the_true_min_and_max_not_swapped(cfg, con):
+    """M-7: `min`/`max` were never asserted -- swapping them survived.
+
+    MEASURED: exchanging `min(values)` and `max(values)` in `select_baseline`
+    left every test green. The CLI prints both columns beside the mean, and a
+    reversed range reads as a strategy whose worst draft beat its best.
+    """
+    def points(season, strategy, lam, slot, seed):
+        return 50.0 + slot  # 51 .. 62
+
+    _bulk_insert(con, _rows(points))
+
+    _winner, frame = analysis.select_baseline(con, RUN)
+    row = frame.to_dicts()[0]
+    assert row["min_roster_points"] == pytest.approx(51.0)
+    assert row["max_roster_points"] == pytest.approx(62.0)
+    assert row["min_roster_points"] < row["max_roster_points"]
+
+
+def test_the_sd_of_a_single_observation_is_null_never_zero(cfg, con):
+    """M-6: the project's headline invariant, unpinned.
+
+    MEASURED: `sd = ... if len(values) > 1 else 0.0` survived every test. A
+    fabricated 0.0 reads as "perfectly consistent" for a strategy measured
+    once, and the CLI prints it as `sd 0.00` beside genuinely-measured spreads.
+
+    Pinned on `_mean_sd` directly rather than through `select_baseline`,
+    because the balanced-panel guard added for I-1 makes a single-observation
+    strategy unreachable through that path -- which is itself correct.
+    """
+    mean, sd = analysis._mean_sd([100.0])
+    assert mean == pytest.approx(100.0)
+    assert sd is None, "null is not zero -- one observation has NO spread"
+
+    mean, sd = analysis._mean_sd([100.0, 120.0])
+    assert mean == pytest.approx(110.0)
+    assert sd is not None and sd > 0.0
+
+
+def test_folds_raise_when_a_season_is_missing_a_lambda_point(cfg, con):
+    """M-4a: the ragged-grid guard was unpinned.
+
+    MEASURED: `missing = [lam for lam in grid if lam not in per_season[season]]`
+    -> `missing = []` survived every test. If one season lacks a grid point the
+    others have, that fold's mean is taken over a different set of lambdas than
+    another's, and the rotation then compares unlike things while looking
+    entirely healthy.
+    """
+    _bulk_insert(con, _rows(lambda *a: 100.0, lambdas=((0.0, 0.0), (-1.0, 1.0))))
+    # 2022 alone gets a third grid point nobody else has.
+    _bulk_insert(
+        con,
+        _rows(lambda *a: 100.0, seasons=(2022,), lambdas=((-2.0, 2.0),)),
+    )
+
+    with pytest.raises(ValueError, match="missing lambda point"):
+        analysis.evaluate_risk(con, RUN)
+    with pytest.raises(ValueError, match="missing lambda point"):
+        analysis.risk_detail(con, RUN)
+
+
+def test_folds_raise_when_fewer_than_two_seasons_were_swept(cfg, con):
+    """M-4b: the rotation needs something to hold out, and that was unpinned.
+
+    MEASURED: `if len(seasons) < 2:` -> `if False:` survived every test. With
+    one season the "held-out" season IS the training season, so the fit grades
+    its own homework and reports a margin of exactly zero -- which would then
+    be read as "lambda was inert", the wrong finding entirely.
+    """
+    _bulk_insert(
+        con,
+        _rows(
+            lambda *a: 100.0, seasons=(2022,), lambdas=((0.0, 0.0), (-1.0, 1.0))
+        ),
+    )
+
+    with pytest.raises(ValueError, match="at least 2 seasons"):
+        analysis.evaluate_risk(con, RUN)
+    with pytest.raises(ValueError, match="at least 2 seasons"):
+        analysis.risk_detail(con, RUN)
+
+
+def test_the_shipped_lambda_is_the_one_most_folds_chose_not_the_smallest(cfg, con):
+    """M-5: the fold-vote tie-break was unpinned.
+
+    MEASURED: replacing `key=lambda lam: (-tally[lam], lam)` with
+    `key=lambda lam: lam` survived every test, because every enabled-branch
+    fixture had all four folds picking the SAME lambda -- so "the lambda the
+    folds most often chose" was never distinguished from "the lexicographically
+    smallest candidate". The comment at the decision explicitly claims the vote
+    is what matters: the fitted point is a property of the FIT, so shipping a
+    point the rotation never voted for ships a number it never validated.
+
+    This fixture makes the folds genuinely DISAGREE, and makes the majority
+    pick the one that sorts LAST. `(-1, 1)` scores 500 in 2022 and 120
+    elsewhere; `(-2, 2)` is a flat 130. The three folds holding out
+    2023/2024/2025 keep 2022 in training, so `(-1, 1)` has a training mean of
+    (500+120+120)/3 = 246.67 there and they pick it; the fold holding out 2022
+    trains on 120s only and picks `(-2, 2)`. The vote is 3-1 for `(-1, 1)`.
+
+    As TUPLES, `(-2.0, 2.0) < (-1.0, 1.0)`, so a tie-break that ignored the
+    tally ships `(-2, 2)` -- the point exactly ONE fold chose. Both candidates
+    beat lambda=0 in every held-out season (mean margin +22.5, 4 of 4 folds
+    won), so the profile ships either way and the ONLY thing under test is
+    which lambda it ships.
+    """
+    def points(season, strategy, lam, slot, seed):
+        if lam == (0.0, 0.0):
+            return 100.0
+        if lam == (-1.0, 1.0):
+            return 500.0 if season == 2022 else 120.0
+        return 130.0
+
+    _bulk_insert(
+        con, _rows(points, lambdas=((0.0, 0.0), (-1.0, 1.0), (-2.0, 2.0)))
+    )
+
+    detail = analysis.risk_detail(con, RUN)
+    picks = [
+        (r["fitted_lambda_early"], r["fitted_lambda_late"])
+        for r in detail.to_dicts()
+    ]
+    assert picks.count((-1.0, 1.0)) == 3, "three folds must pick (-1, 1)"
+    assert picks.count((-2.0, 2.0)) == 1, "and exactly one must pick (-2, 2)"
+
+    profile = analysis.evaluate_risk(con, RUN)
+    assert profile.enabled is True
+    assert (profile.lambda_early, profile.lambda_late) == (-1.0, 1.0), (
+        "the shipped lambda is the one the folds most often chose, NOT the"
+        " lexicographically smallest candidate -- (-2, 2) sorts first and only"
+        " one fold picked it"
+    )
+
+
+def test_the_fold_vote_ties_break_lexicographically_when_the_tally_ties(cfg, con):
+    """The other half of the same key: `(-tally[lam], lam)`, both terms.
+
+    When the vote is genuinely SPLIT the tie must still resolve the same way on
+    every machine, or the recorded default depends on dict insertion order and
+    a decision this project writes into league.toml stops being replayable.
+
+    Here `(-1, 1)` and `(-2, 2)` each win two folds: `(-1, 1)` is huge in 2022
+    and 2023, `(-2, 2)` huge in 2024 and 2025, so each fold picks whichever
+    point's big seasons survive in its training set. 2-2, and the lexicographic
+    term decides: `(-2.0, 2.0) < (-1.0, 1.0)` as tuples.
+    """
+    def points(season, strategy, lam, slot, seed):
+        if lam == (0.0, 0.0):
+            return 100.0
+        early = season in (2022, 2023)
+        if lam == (-1.0, 1.0):
+            return 500.0 if early else 120.0
+        return 120.0 if early else 500.0
+
+    _bulk_insert(
+        con, _rows(points, lambdas=((0.0, 0.0), (-1.0, 1.0), (-2.0, 2.0)))
+    )
+
+    picks = [
+        (r["fitted_lambda_early"], r["fitted_lambda_late"])
+        for r in analysis.risk_detail(con, RUN).to_dicts()
+    ]
+    assert picks.count((-1.0, 1.0)) == 2, "the vote must genuinely be split"
+    assert picks.count((-2.0, 2.0)) == 2
+
+    profile = analysis.evaluate_risk(con, RUN)
+    assert profile.enabled is True
+    assert (profile.lambda_early, profile.lambda_late) == (-2.0, 2.0)
+
+
+def test_multiple_sources_without_actuals_is_not_comparable(cfg, con):
+    """I-3: the `has_actuals` half of `comparable` was untested.
+
+    MEASURED: `comparable = len(sources) > 1 and has_actuals` ->
+    `comparable = len(sources) > 1` left every test green, because the plan's
+    named test gives BOTH its seasons actuals to isolate source_count. Under
+    that mutation the real CLI printed a self-contradicting row for 2026:
+    `sources 3  actuals no  comparable YES`, whose own `reason` said there was
+    nothing to score a comparison against. The headline "NOT ANSWERABLE"
+    survived only because cli.py redundantly re-checks
+    `comparable & has_actuals` -- load-bearing by accident.
+
+    2026 with three sources and no actuals is EXACTLY the real row, and this is
+    half the basis of Decision 3, which Task 16 consumes.
+    """
+    _bulk_insert(con, _rows(lambda *a: 100.0))
+    con.execute(
+        "INSERT INTO player_projections"
+        " (player_uid, source, season, as_of, stat, value)"
+        " VALUES ('p1','fantasypros',2026,?, 'pass_yds', 1.0),"
+        "        ('p1','sleeper',2026,?, 'pass_yds', 1.0),"
+        "        ('p1','espn',2026,?, 'pass_yds', 1.0)",
+        [RAN_AT] * 3,
+    )
+    # NO historical_stats for 2026 -- the real situation.
+
+    frame = analysis.ensemble_vs_single_source(con, RUN)
+    row = frame.filter(pl.col("season") == 2026).to_dicts()[0]
+
+    assert row["source_count"] == 3
+    assert row["has_actuals"] is False
+    assert row["comparable"] is False, (
+        "three sources with nothing to score them against is not a comparison"
+    )
+    assert "historical_stats" in row["reason"]
+
+
+def test_baseline_per_slot_reports_the_seat_by_seat_breakdown(cfg, con):
+    """The per-slot argument that ACTUALLY justifies the shipped default.
+
+    "man_games beat worst_starter in 11 of 12 draft slots" is the strongest
+    evidence for the recorded default, and it was computed by hand for the
+    report -- no shipped function produced it, so Task 16 could not reproduce
+    the justification without redoing the arithmetic. You draft from one seat,
+    not from the average of twelve, so the seat-by-seat picture is the claim
+    being made and it must come from shipped code.
+
+    `select_baseline`'s published signature is unchanged; this is a separate
+    function.
+    """
+    def points(season, strategy, lam, slot, seed):
+        if strategy == "worst_starter":
+            return 100.0
+        # man_games wins every slot but slot 4.
+        return 90.0 if slot == 4 else 110.0
+
+    _bulk_insert(con, _rows(points, strategies=("worst_starter", "man_games")))
+
+    frame = analysis.baseline_per_slot(con, RUN)
+
+    assert isinstance(frame, pl.DataFrame)
+    assert set(frame["draft_slot"]) == set(range(1, 13))
+    # One row per (slot, strategy), each pooled over seasons/seeds/lambdas.
+    assert frame.height == 24
+
+    best = {
+        r["draft_slot"]: r["strategy"]
+        for r in frame.filter(pl.col("is_slot_best")).to_dicts()
+    }
+    assert best[4] == "worst_starter"
+    assert sum(1 for s in best.values() if s == "man_games") == 11
+
+    row = frame.filter(
+        (pl.col("draft_slot") == 4) & (pl.col("strategy") == "man_games")
+    ).to_dicts()[0]
+    assert row["mean_roster_points"] == pytest.approx(90.0)
+    assert row["n"] == 4  # 4 seasons x 1 seed x 1 lambda point
+
+
+def test_baseline_per_slot_marks_exactly_one_winner_per_slot(cfg, con):
+    """`is_slot_best` is a per-SLOT flag, not a global one.
+
+    A flag computed against the pooled maximum would mark the overall winner in
+    the slots it happens to win and leave every other slot with no winner at
+    all -- and the "11 of 12" claim is a COUNT over slots, so a slot with zero
+    or two flags silently changes the number that justifies the default.
+    """
+    def points(season, strategy, lam, slot, seed):
+        # Strategy `aaa` is far better everywhere except slot 1, where it is
+        # far worse -- so a global comparison and a per-slot one disagree.
+        if strategy == "aaa":
+            return 10.0 if slot == 1 else 900.0
+        return 20.0
+
+    _bulk_insert(con, _rows(points, strategies=("aaa", "zzz")))
+
+    frame = analysis.baseline_per_slot(con, RUN)
+    flagged = frame.filter(pl.col("is_slot_best")).to_dicts()
+    assert len(flagged) == 12, "exactly one winner per slot, no more and no less"
+    by_slot = {r["draft_slot"]: r["strategy"] for r in flagged}
+    assert by_slot[1] == "zzz"
+    assert all(by_slot[s] == "aaa" for s in range(2, 13))
+
+
+def test_baseline_per_slot_fails_closed_on_an_unknown_run_id(cfg, con):
+    """Same fail-closed posture as every other analysis entry point: an empty
+    per-slot frame would read as "no seat preferred either strategy", which is
+    a real finding this project would act on."""
+    _bulk_insert(con, _rows(lambda *a: 100.0))
+    with pytest.raises(ValueError, match="no backtest_results"):
+        analysis.baseline_per_slot(con, "nosuchrun")
