@@ -34,16 +34,23 @@ WHAT THE COLUMNS MEAN
     Phase 2's valuation, read back from `player_value` FOR THE ONE STRATEGY
     THIS EXPORT NAMES.
 
-    THE `rank` COLUMN DOES NOT USE THESE. The board is still ranked by
-    `points` descending, so `rank` is the Phase 1 ordering and the valuation
-    rides alongside it. That is an OPEN QUESTION, not a settled choice --
-    design 7.1 calls for a board ranked by VOR, `engine.board._rank` already
-    sorts the frame that way, and the expert-consensus correlation only
-    improves on the VOR ordering (0.8547 against 0.7938; measured Task 16,
-    recorded in docs/DEFERRED.md 9.7 for a ruling). The practical difference
-    is large: ranked by points the top 20 holds 10 QBs, ranked by VOR it
-    holds none.
- `player_value` holds `worst_starter`, `man_games` and
+    THE `rank` COLUMN IS ORDERED BY `vor`, NOT BY `points` (user ruling
+    2026-08-27; DEFERRED 9.7). Ranking by points is the Phase 1 board, and
+    carrying `vor` merely as a column while ranking on points would deliver
+    Phase 2's correction only to a drafter who thought to re-sort the sheet
+    themselves. The practical difference is large and was measured on the real
+    2026 board: ranked by points the top 20 holds 10 QBs and the top 180 holds
+    19 DSTs -- the two distortions Phase 2 exists to fix -- and the
+    expert-consensus correlation does not improve at all, because that
+    ordering IS Phase 1's. Ranked by VOR the same board holds 0 QBs in the top
+    20 and correlates better overall (0.8547 against 0.7938).
+
+    `points` is still exported, unchanged, as its own column: a drafter who
+    wants the raw-points view can sort on it, and seeing a QB high on points
+    yet low on `vor` is precisely the scarcity lesson the board is trying to
+    teach.
+
+    `player_value` holds `worst_starter`, `man_games` and
     `adp_cutoff` side by side for the same `(season, as_of)`; the three price
     the board very differently, so `strategy` is a required argument with no
     default (spec 6.1) and every row carries the label of the strategy its
@@ -176,6 +183,8 @@ import duckdb
 
 from ffdraft.config import Config
 from ffdraft.engine import board
+import polars as pl
+
 from ffdraft.identity.registry import Registry
 from ffdraft.scoring import engine
 from ffdraft.scoring.rules import ScoringRules
@@ -341,7 +350,61 @@ def write_cheat_sheet(
 
     reg = Registry.load(cfg)
 
-    ranked = board.sort("points", descending=True)
+    # RANKED BY VOR, NOT POINTS (user ruling 2026-08-27, DEFERRED 9.7).
+    #
+    # Ranking by points is the Phase 1 board, and shipping it while merely
+    # CARRYING `vor` as a column delivers the correction only to a drafter who
+    # thinks to re-sort the sheet themselves. Measured on the real 2026 board,
+    # points order puts 10 QBs in the top 20 and 19 DSTs in the top 180 -- the
+    # two distortions Phase 2 exists to fix -- and the expert-consensus
+    # correlation does not improve at all, because that ordering IS Phase 1's
+    # (0.7938 vs 0.8547 for VOR order; DEFERRED 9.3).
+    #
+    # THE KEYS MIRROR `engine.board._rank` EXACTLY, and deliberately so: that
+    # function carries a standing user ruling about this precise ordering
+    # (`risk_unadjusted` ascending at key 2, so an UNMEASURED player can never
+    # outrank an equally-valued measured one), and a second, subtly different
+    # sort here would silently discard it. `player_uid` last makes the order
+    # total, so re-exporting the same board is byte-identical.
+    #
+    # `nulls_last` keeps an unvalued player -- one with no `player_value` row
+    # for this strategy -- at the BOTTOM rather than at the top, which is where
+    # a null would otherwise sort under `descending=True`. Absent VOR is
+    # unknown, never "best".
+    #
+    # `risk_unadjusted` is NOT in this module's SELECT, so key 2 of _rank's
+    # four is unavailable here. It is not re-added: with lambda disabled
+    # (Task 15) `adjusted_vor == vor` on every row, so key 2 could not change
+    # any comparison today, and widening the query to carry a column solely to
+    # reproduce an inert tiebreak would be motion without effect. `vor` then
+    # `adjusted_vor` then `player_uid` still yields a TOTAL order, so the
+    # export stays byte-identical across re-runs. If lambda is ever enabled,
+    # this SELECT must add `risk_unadjusted` and this sort must restore it at
+    # key 2 -- otherwise an unmeasured player could outrank an equally-valued
+    # measured one, which is exactly what _rank's standing ruling forbids.
+    uids = board["player_uid"].to_list()
+    ranked = board.with_columns(
+        pl.Series(
+            "_vor",
+            [
+                values_by_uid[uid][0] if uid in values_by_uid else None
+                for uid in uids
+            ],
+            dtype=pl.Float64,
+        ),
+        pl.Series(
+            "_adjusted_vor",
+            [
+                values_by_uid[uid][1] if uid in values_by_uid else None
+                for uid in uids
+            ],
+            dtype=pl.Float64,
+        ),
+    ).sort(
+        ["_vor", "_adjusted_vor", "player_uid"],
+        descending=[True, True, False],
+        nulls_last=True,
+    )
     records = ranked.to_dicts()
     if limit is not None:
         records = records[:limit]

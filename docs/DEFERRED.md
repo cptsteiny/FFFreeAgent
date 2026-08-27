@@ -358,7 +358,7 @@ spread but their *placement*: DSTs fall from 23 of the top 180 to 5.
 | 9.6a | **ESPN projects only 93 players for 2023** (against 430–547 in its other seasons) and cannot fill a 180-pick draft. It fails closed rather than drafting a short roster. | accepted |
 | 9.6b | **The DuckDB timezone round-trip is not symmetric.** Reading a naive `TIMESTAMP` as UTC is fine, but writing a tz-aware value back stores **LOCAL** time. This cost one rollback during the historical backfill. | accepted |
 
-### 9.7 Open — the shipped CSV still ranks by points, not VOR
+### 9.7 RESOLVED — the shipped CSV now ranks by VOR (user ruling 2026-08-27)
 
 **Not resolved in Task 16; raised for a ruling rather than adjudicated.** The plan's Task 16
 Step 1 says only to *add* the valuation columns to the cheat sheet, and that is what shipped:
@@ -381,5 +381,35 @@ reading the `rank` column top-down gets the Phase 1 board; the corrected board i
 only as a column they must re-sort on themselves.
 
 Changing `rank` to VOR order was **not** in Task 16's stated scope, and the two requirements
-cannot both be satisfied, so it is recorded here for an explicit decision rather than made
+cannot both be satisfied, so it was recorded here for an explicit decision rather than made
 silently.
+
+**RULING (2026-08-27): rank by VOR.** `export.write_cheat_sheet` now sorts on
+`_vor` descending, then `_adjusted_vor` descending, then `player_uid` -- mirroring
+`engine.board._rank` so its standing ordering ruling is honoured rather than
+quietly replaced by a second, subtly different sort. `points` is still exported
+as its own column, so the raw-points view remains one spreadsheet sort away, and
+a QB sitting high on `points` yet low on `vor` is exactly the scarcity lesson the
+board exists to teach.
+
+Measured on the regenerated live board (`board.csv`, 180 rows, season 2026,
+`adp_cutoff`):
+
+| | ranked by points (before) | ranked by VOR (after) |
+|---|---|---|
+| QBs in the top 20 | 10 | **0** |
+| DSTs in the top 180 | 19 | **5** |
+| Overall expert correlation | 0.7938 | **0.8547** |
+
+The top 4 is now Gibbs, Robinson, McCaffrey, Taylor -- all RB, no QB. Under the
+previous ordering Josh Allen ranked 3rd on 121.78 VOR while Jonathan Taylor sat
+at rank 12 on 256.64, more than double.
+
+**One caveat carried forward.** `risk_unadjusted` is not in this module's
+`SELECT`, so key 2 of `_rank`'s four keys is unavailable here. It was not
+re-added: with lambda disabled (§9.1b) `adjusted_vor == vor` on every row, so
+that key cannot change any comparison today. **If lambda is ever enabled, the
+`SELECT` must add `risk_unadjusted` and the sort must restore it at key 2** --
+otherwise an unmeasured player could outrank an equally-valued measured one,
+which is precisely what `_rank`'s ruling forbids. Recorded in the sort's own
+comment as well as here.

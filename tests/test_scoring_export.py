@@ -90,7 +90,19 @@ def _read(path):
         return list(csv.reader(f))
 
 
-def test_cheat_sheet_is_ranked_by_points_descending(cfg, con, r, tmp_path):
+def test_unpriced_players_fall_back_to_a_deterministic_order(cfg, con, r, tmp_path):
+    """`rank` is VOR order, but VOR can be absent for EVERY player.
+
+    None of these three has a `player_value` row, so every `_vor` is null and
+    the sort falls through to `player_uid` -- which exists precisely so the
+    order stays TOTAL and a re-export is byte-identical rather than depending
+    on frame order. Renamed from `..._is_ranked_by_points_descending`: after
+    the 2026-08-27 ruling that name asserted the opposite of the shipped
+    behaviour, and the test only passed because a fixture with no priced rows
+    cannot tell the two orderings apart. The VOR ordering itself is pinned by
+    `test_the_rank_column_orders_by_vor_not_points`, whose fixture makes
+    points and VOR disagree.
+    """
     # rec = 1.0 in this league, so receptions alone order these three.
     _insert(con, "p00002", "rec", 50.0, 5.0, 3)
     _insert(con, "p00001", "rec", 100.0, 5.0, 3)
@@ -118,11 +130,18 @@ def test_cheat_sheet_is_ranked_by_points_descending(cfg, con, r, tmp_path):
     uid_i = header.index("player_uid")
     points_i = header.index("points")
 
+    # Every _vor is null, so the order is the player_uid tiebreak -- which
+    # here coincides with points order, since the fixture numbers the uids in
+    # descending-points order.
     assert [row[uid_i] for row in body] == ["p00001", "p00002", "p00003"]
     assert [row[0] for row in body] == ["1", "2", "3"]
 
+    # The valuation columns are blank for all three: absent, not 0.0.
+    vor_i = header.index("vor")
+    assert [row[vor_i] for row in body] == ["", "", ""]
+
+    # `points` is still exported and still correct, it just is not the sort key.
     points = [float(row[points_i]) for row in body]
-    assert points == sorted(points, reverse=True)
     assert points[0] == pytest.approx(100.0)
 
 
@@ -610,4 +629,66 @@ def test_board_export_refuses_to_invent_a_strategy(cfg, tmp_path):
     )
     assert not (tmp_path / "b.csv").exists(), (
         "a CSV was written despite no strategy having been chosen"
+    )
+
+
+def test_the_rank_column_orders_by_vor_not_points(cfg, con, r, tmp_path):
+    """EXIT CRITERION 5 LIVES OR DIES ON THIS ORDERING (DEFERRED 9.7).
+
+    Ranking by points is the Phase 1 board. Measured on the real 2026 board it
+    puts 10 QBs in the top 20 and 19 DSTs in the top 180, and the
+    expert-consensus correlation does not improve at all -- because that
+    ordering IS Phase 1's. Ranked by VOR the same board holds 0 QBs in the top
+    20 and correlates better overall. Carrying `vor` as a column while ranking
+    on `points` ships the corrected board only to a drafter who thinks to
+    re-sort it themselves.
+
+    The fixture is the real distortion in miniature: a QB who outscores every
+    RB on raw points while being worth far less above replacement, because one
+    QB slot makes elite QBs abundant. Points order would put him first; VOR
+    order puts him last. A test whose fixture agreed on both orderings could
+    not tell the two apart.
+    """
+    _insert(con, "p00001", "pass_yds", 5000.0, 100.0, 3)   # QB, most points
+    _insert(con, "p00002", "rush_yds", 1500.0, 100.0, 3)   # RB
+    _insert(con, "p00003", "rush_yds", 1400.0, 100.0, 3)   # RB
+    _seed_registry(
+        cfg,
+        [
+            RegistryEntry("p00001", "PLAYER", "Elite QB", position="QB", team_abbr="BUF"),
+            RegistryEntry("p00002", "PLAYER", "Good RB", position="RB", team_abbr="DET"),
+            RegistryEntry("p00003", "PLAYER", "Next RB", position="RB", team_abbr="ATL"),
+        ],
+    )
+    # VOR ordering is the REVERSE of the points ordering.
+    _insert_value(con, "p00001", strategy="adp_cutoff", vor=10.0, tier=3,
+                  uncertainty=0.5, adjusted_vor=10.0)
+    _insert_value(con, "p00002", strategy="adp_cutoff", vor=300.0, tier=1,
+                  uncertainty=0.5, adjusted_vor=300.0)
+    _insert_value(con, "p00003", strategy="adp_cutoff", vor=250.0, tier=1,
+                  uncertainty=0.5, adjusted_vor=250.0)
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg, strategy="adp_cutoff"
+    )
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    uid_i = header.index("player_uid")
+    vor_i = header.index("vor")
+    points_i = header.index("points")
+
+    # Ranked by VOR descending, so the QB is LAST despite leading on points.
+    assert [row[uid_i] for row in body] == ["p00002", "p00003", "p00001"]
+    assert [row[0] for row in body] == ["1", "2", "3"]
+
+    vors = [float(row[vor_i]) for row in body]
+    assert vors == sorted(vors, reverse=True), "rank must be VOR order"
+
+    # And the fixture genuinely discriminates: points are NOT descending.
+    pts = [float(row[points_i]) for row in body]
+    assert pts != sorted(pts, reverse=True), (
+        "fixture is vacuous -- points and VOR agree, so this test could not"
+        " tell the two orderings apart"
     )
