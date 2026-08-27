@@ -99,3 +99,94 @@ def_xp_ret = 2.0
 # of high-volume RB/WR. See the Phase 1 spec section 1.
 [unmodeled]
 milestone_bonuses = true
+
+# ---------------------------------------------------------------------------
+# VALIDATED VALUATION DEFAULTS. Phase 2 Task 15, recorded 2026-08-26 from
+# backtest run_id d9df2bc58872 (rows keyed 'd9df2bc58872-s<seed>').
+#
+# THE SWEEP: seasons 2022/2023/2024/2025 x 12 draft slots x strategies
+# worst_starter/man_games/adp_cutoff x lambda grid
+# 0:0, -0.5:0.5, -1:1, -2:2, -0.5:0, 0:0.5, 0.5:-0.5 x seeds 1/2/3 = 3024 rows.
+# Reproduce with `ffdraft backtest report --run-id d9df2bc58872`.
+#
+# This is the FIRST point in the project at which a default legitimately
+# exists (spec 6.1). Before this run there was deliberately no default
+# strategy and no default lambda anywhere, enforced by required arguments in
+# board.build, uncertainty.apply_risk and backtest.runner.run. Do not add a
+# default to this file that the backtest did not produce.
+[valuation]
+
+# --- Decision 1: the replacement-level baseline -----------------------------
+# WINNER ON THE POOLED MEAN, BUT READ THE MARGIN BEFORE TRUSTING IT.
+#   man_games      mean 1857.74  sd 358.41  min 1177.32  max 2699.94  n 1008
+#   worst_starter  mean 1830.38  sd 332.57  min 1302.22  max 2601.60  n 1008
+#   adp_cutoff     mean 1814.62  sd 387.14  min 1169.30  max 2645.81  n 1008
+#
+# The margin over worst_starter is 27.36 points, which is 0.076x the winner's
+# own spread -- WELL INSIDE THE NOISE. On the pooled mean alone these three
+# strategies are not separated by this backtest, and `runner.ADP_NOISE_SD`
+# (6.0) is an unfit placeholder (spec 5.8's fit was never done), so the
+# margin sits inside an unvalidated constant as well.
+#
+# WHAT ACTUALLY JUSTIFIES THE CHOICE IS THE PER-SLOT CONSISTENCY, not the
+# pooled margin: man_games beat worst_starter in 11 of 12 draft slots. By
+# season it wins only 2 of 4 (2023, 2025; adp_cutoff takes 2022 and
+# worst_starter takes 2024), so the seasonal picture is genuinely mixed.
+# man_games is recorded as the default because it is the most consistent
+# choice across the seat you might actually draw, NOT because it was shown
+# to be materially better. Task 16 should report it that way.
+#
+# The strategies do genuinely differ -- this is not the synthetic-fixture tie
+# where all three draft identical rosters. VERIFIED: the strategy changed the
+# roster score in 1008 of 1008 cells, and all 659 players in 2024 get a
+# different `vor` under each of the three strategies.
+baseline_strategy = "man_games"
+
+# --- Decision 3: ensemble vs single source ----------------------------------
+# NOT ANSWERABLE on the available data, and that is a real finding rather
+# than a computation that failed. Parent spec open question 3 stays OPEN.
+#
+#   2022  1 source  (fantasypros)                  actuals yes
+#   2023  1 source  (fantasypros)                  actuals yes
+#   2024  1 source  (fantasypros)                  actuals yes
+#   2025  1 source  (fantasypros)                  actuals yes
+#   2026  3 sources (espn, fantasypros, sleeper)   actuals NO
+#
+# Every season that can be scored has ONE source, so its "ensemble" IS
+# FantasyPros -- comparing them compares a thing to itself. The only
+# multi-source season has no actuals yet. No season has both.
+#
+# Answering this needs either historical projections from a second vendor for
+# a season that already has actuals, or waiting for 2026 actuals. Until then
+# the ensemble ships unvalidated against a single-source alternative.
+ensemble_vs_single_source = "not_answerable"
+
+# --- Decision 2: the risk posture (lambda) ----------------------------------
+# DISABLED, AND THE REASON MATTERS MORE THAN THE FLAG.
+#
+# Lambda was NOT measured-and-rejected. It was never applied at all: all seven
+# grid points scored IDENTICALLY (mean 1834.2429 at every point, to fourteen
+# significant figures), and lambda changed the roster score in 0 of 432 cells.
+#
+# CAUSE. `adjusted_vor = vor + lambda(round) * dispersion`, and `dispersion`
+# is the CROSS-SOURCE spread. `projection_ensemble.stddev` is NULL on all
+# 22,799 rows for 2022-2025 because those seasons have exactly one source
+# (FantasyPros) -- one source cannot disagree with itself, so a null there is
+# CORRECT, not missing data. board.build carries that null through, lambda
+# multiplies a null, and adjusted_vor comes out equal to vor at every lambda.
+#
+# So this records NO EVIDENCE EITHER WAY about whether risk posture helps. It
+# is not a finding that lambda is useless; it is a finding that this data
+# cannot test lambda. Same root cause as decision 3 below.
+#
+# Shipping enabled=false is nevertheless the correct decision today: spec 5.6
+# is explicit that an unvalidated tuning parameter is a liability, and this
+# one is unvalidated in the strongest possible sense. Revisit only when a
+# backtest season has multiple sources AND actuals.
+#
+# `rounds` is derived, not typed: draft_pool_size() // teams = 180 // 12.
+[valuation.risk]
+enabled = false
+lambda_early = 0.0
+lambda_late = 0.0
+rounds = 15

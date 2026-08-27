@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 
 import duckdb
 import httpx
+import polars as pl
 import typer
 
 from ffdraft import pipeline
@@ -689,6 +690,175 @@ def backtest_run(
         f" run_id LIKE '{run_id}%'"
     )
     typer.echo("  Next: Task 15 reads backtest_results to choose the default.")
+
+
+@backtest_app.command("report")
+def backtest_report(
+    run_id: str = typer.Option(
+        ...,
+        "--run-id",
+        help=(
+            "The base run_id `ffdraft backtest run` printed. It is a PREFIX:"
+            " rows are keyed '<run_id>-s<seed>'. REQUIRED -- there is no"
+            " 'latest run' default, because a decision this project records"
+            " into league.toml must name the run it came from."
+        ),
+    ),
+) -> None:
+    """Report the three decisions Phase 2 exists to answer.
+
+    Which replacement-level baseline ships, whether the lambda risk posture
+    survives its out-of-sample guard, and what the multi-source ensemble
+    question can honestly be answered with. Reads `backtest_results` only --
+    it recomputes nothing and pulls nothing.
+
+    THIS COMMAND DECIDES NOTHING ON ITS OWN. It prints what
+    `ffdraft.backtest.analysis` computed; the operator transcribes the result
+    into league.toml's `[valuation]` section with the run_id that produced it.
+    That transcription is the first point at which a default legitimately
+    exists in this project (spec 6.1).
+
+    Thin caller: all the real work lives in ffdraft.backtest.analysis so it
+    stays reachable by tests without going through CliRunner (DEFERRED 3.1).
+    """
+    from ffdraft.backtest import analysis
+
+    cfg, con = _ctx()
+
+    if not cfg.league_toml.exists():
+        typer.echo("league.toml not found -- cannot report without scoring rules.")
+        raise typer.Exit(1)
+    r = rules.load_rules(cfg.league_toml)
+
+    try:
+        winner, frame = analysis.select_baseline(con, run_id)
+        profile = analysis.evaluate_risk(con, run_id, r=r)
+        verdict = analysis.risk_verdict(con, run_id, r=r)
+        folds = analysis.risk_detail(con, run_id)
+        sources = analysis.ensemble_vs_single_source(con, run_id)
+    except ValueError as exc:
+        # Every fail-closed condition analysis raises: an unknown run_id, a
+        # sweep with no lambda=0 baseline, fewer than two seasons, a season
+        # missing grid points, an empty player_projections. Each names its own
+        # remedy, so it is reported readably rather than as a raw traceback.
+        typer.echo("Cannot report on this backtest run:")
+        typer.echo(f"  {exc}")
+        raise typer.Exit(1) from exc
+
+    typer.echo(f"run_id prefix {run_id}")
+
+    typer.echo("\n1. BASELINE STRATEGY -- mean roster points, pooled over every")
+    typer.echo("   season, draft slot, seed and lambda point.")
+    for row in frame.iter_rows(named=True):
+        sd = row["sd_roster_points"]
+        # Null is not zero: a single observation has NO spread, and printing
+        # 0.00 would read as "perfectly consistent".
+        sd_s = "n/a" if sd is None else f"{sd:.2f}"
+        typer.echo(
+            f"   {row['strategy']:<14} mean {row['mean_roster_points']:9.2f}"
+            f"  sd {sd_s:>8}  min {row['min_roster_points']:8.2f}"
+            f"  max {row['max_roster_points']:8.2f}  n {row['n']}"
+        )
+    typer.echo(f"   -> winner: {winner}")
+
+    # THE MARGIN AGAINST THE SPREAD, not the margin alone. A winner whose lead
+    # is a fraction of its own dispersion has not been shown to be better --
+    # and `runner.ADP_NOISE_SD` is an unfit placeholder, so a narrow margin
+    # here is doubly not a result. Task 16 needs this stated, not implied.
+    ranked = frame.sort("mean_roster_points", descending=True).to_dicts()
+    if len(ranked) > 1:
+        margin = ranked[0]["mean_roster_points"] - ranked[1]["mean_roster_points"]
+        sd = ranked[0]["sd_roster_points"]
+        typer.echo(
+            f"   -> margin over {ranked[1]['strategy']}: {margin:.2f} points"
+        )
+        if sd:
+            typer.echo(
+                f"      that is {margin / sd:.3f} x the winner's own spread"
+                f" ({sd:.2f})"
+            )
+            if margin < sd:
+                typer.echo(
+                    "      NOTE: the margin is INSIDE the spread -- these"
+                    " strategies are not separated by this backtest."
+                )
+
+    typer.echo("\n2. RISK POSTURE (lambda) -- fit on n-1 seasons, scored on the")
+    typer.echo("   held-out season, rotated. Spec 5.6's guard.")
+    for row in folds.iter_rows(named=True):
+        typer.echo(
+            f"   holdout {row['held_out_season']}: fitted"
+            f" {row['fitted_lambda_early']:g}:{row['fitted_lambda_late']:g}"
+            f"  train {row['train_mean']:.2f}"
+            f"  oos {row['held_out_fitted']:.2f} vs zero"
+            f" {row['held_out_zero']:.2f}  margin {row['margin']:+.2f}"
+        )
+    # THREE OUTCOMES, NOT TWO. `enabled=False` conflates "we measured lambda
+    # and it lost" with "lambda was never applied at all", and those are
+    # different findings with different next steps -- see analysis.risk_verdict.
+    if verdict == "accepted":
+        typer.echo(
+            f"   -> SHIPS: lambda {profile.lambda_early:g}:{profile.lambda_late:g}"
+            f" over {profile.rounds} rounds"
+        )
+    elif verdict == "rejected":
+        typer.echo(
+            "   -> DISABLED: the fitted lambda was applied and did not beat"
+            " lambda=0 out of sample."
+        )
+        typer.echo(
+            "      The board ships unadjusted. A tuning parameter that cannot"
+            " demonstrate value is a liability, not a feature."
+        )
+    else:
+        typer.echo(
+            "   -> DISABLED (INAPPLICABLE): every lambda grid point scored"
+            " IDENTICALLY, so lambda was never actually applied."
+        )
+        typer.echo(
+            "      This is NOT evidence that risk posture does not help -- it"
+            " is no evidence either way."
+        )
+        typer.echo(
+            "      Cause: adjusted_vor = vor + lambda(round) * dispersion, and"
+            " `dispersion` is the CROSS-SOURCE spread, which is NULL on every"
+        )
+        typer.echo(
+            "      2022-2025 row because those seasons have a single source"
+            " (one source cannot disagree with itself). Same root cause as"
+        )
+        typer.echo(
+            "      decision 3 below. Lambda cannot be validated until a"
+            " backtest season has multiple sources."
+        )
+
+    typer.echo("\n3. ENSEMBLE vs SINGLE SOURCE -- parent spec open question 3.")
+    for row in sources.iter_rows(named=True):
+        typer.echo(
+            f"   {row['season']}  sources {row['source_count']}"
+            f" ({row['sources']})  actuals"
+            f" {'yes' if row['has_actuals'] else 'no ':<3}"
+            f"  comparable {'YES' if row['comparable'] else 'no'}"
+        )
+        typer.echo(f"        {row['reason']}")
+    backtestable = sources.filter(
+        pl.col("comparable") & pl.col("has_actuals")
+    ).height
+    if not backtestable:
+        typer.echo(
+            "   -> NOT ANSWERABLE on this data. No season has both multiple"
+            " sources and actuals to score them against, so the 'ensemble' on"
+            " every backtestable season IS its single source. This is a"
+            " finding about the data, not a computation that failed."
+        )
+    else:
+        typer.echo(f"   -> {backtestable} season(s) can support the comparison.")
+
+    typer.echo(
+        "\n  Next: record the winning strategy and the RiskProfile in"
+        " league.toml's [valuation] section, with this run_id and today's"
+        " date. See spec 6.1."
+    )
 
 
 @identity_app.command("resolve")
