@@ -1100,21 +1100,49 @@ def board_export(
     out: str = typer.Option(
         "board.csv", "--out", help="Path to write the cheat-sheet CSV."
     ),
+    strategy: str = typer.Option(
+        ...,
+        "--strategy",
+        help=(
+            "Replacement-level strategy whose valuation columns to export:"
+            " worst_starter, man_games, or adp_cutoff. REQUIRED, and must be"
+            " one `ffdraft board value` has already run -- the CSV names it"
+            " on every row."
+        ),
+    ),
 ) -> None:
     """Write the ranked CSV cheat sheet -- the Phase 1 deliverable.
 
     Scores the newest `projection_ensemble` snapshot under this league's real
-    rules and writes a board ranked by projected points, carrying a dispersion
-    measure, an honest source count, and two per-row declared omissions
-    (milestone bonuses and DST points-allowed). See ffdraft/scoring/export.py
-    for exactly what `stddev_points` and `source_count` mean.
+    rules and writes a board carrying Phase 2's valuation columns (vor,
+    adjusted_vor, tier, uncertainty), a dispersion measure, an honest source
+    count, and four per-row declarations. See ffdraft/scoring/export.py for
+    exactly what each column means.
+
+    THE `rank` COLUMN IS STILL PROJECTED POINTS, NOT VOR, and that is an open
+    question rather than a settled choice -- see docs/DEFERRED.md 9.7. The
+    valuation ships as adjacent columns; a drafter who reads `rank` top-down
+    gets the Phase 1 ordering, which puts 10 QBs in the top 20.
+
+    `--strategy` is REQUIRED, for the same reason `board value`'s is (spec
+    6.1). `player_value` holds all three replacement-level strategies for the
+    same snapshot at once, and they price the board very differently, so
+    there is no defensible default that could not silently become the numbers
+    a human drafts from. Every exported row NAMES the strategy its valuation
+    came from.
 
     Thin caller: all the real work lives in ffdraft.scoring.export so it is
     reachable by tests without going through CliRunner (docs/DEFERRED.md #3.1).
 
-    The newest snapshot is chosen by `as_of` rather than taking a flag: mixing
-    `as_of` values would double-count a player across pulls, and the board is
-    always "what we know right now".
+    The snapshot is chosen as the newest `as_of` WITHIN the newest SEASON,
+    rather than taking a flag: mixing `as_of` values would double-count a
+    player across pulls, and the board is always "what we know right now".
+
+    SEASON FIRST, as_of SECOND is load-bearing, not cosmetic. `ffdraft
+    backtest pull` writes historical seasons with a pull timestamp NEWER than
+    the live board's, so a global `ORDER BY as_of DESC` picks a backtest
+    season. Measured on the real DB in Task 16: it exported the 2025 backtest
+    board as the 2026 draft board.
     """
     cfg, con = _ctx()
 
@@ -1123,8 +1151,23 @@ def board_export(
         raise typer.Exit(1)
     r = rules.load_rules(cfg.league_toml)
 
+    try:
+        engine_types.validate_strategy(strategy)
+    except ValueError as exc:
+        typer.echo(f"{exc}")
+        raise typer.Exit(1) from exc
+
+    # SEASON FIRST, as_of SECOND -- the same rule, and the same measured
+    # reason, as `board value` and `projections ensemble`. `ffdraft backtest
+    # pull` loads HISTORICAL seasons with a pull timestamp NEWER than the live
+    # board's, so a global `ORDER BY as_of DESC` silently retargets this
+    # command at a backtest season. MEASURED on the real DB in Task 16 Step 2:
+    # it exported the 2025 backtest board as the 2026 draft board, and nothing
+    # on the artifact says so -- the names are real NFL players and the numbers
+    # are real projections, just for a season already played.
     newest = con.execute(
-        "SELECT season, as_of FROM projection_ensemble ORDER BY as_of DESC LIMIT 1"
+        "SELECT season, as_of FROM projection_ensemble"
+        " ORDER BY season DESC, as_of DESC LIMIT 1"
     ).fetchone()
     if newest is None:
         # Fail closed, and name the actual remedy. An empty board written as a
@@ -1141,7 +1184,7 @@ def board_export(
     try:
         written = export.write_cheat_sheet(
             con, r, out, season=season, as_of=as_of, cfg=cfg,
-            limit=r.draft_pool_size(),
+            strategy=strategy, limit=r.draft_pool_size(),
         )
     except ValueError as exc:
         # Fail-closed conditions from write_cheat_sheet (empty snapshot, or a
@@ -1154,14 +1197,15 @@ def board_export(
     typer.echo(
         f"wrote {written} row(s) to {out}"
         f" (season={season} as_of={as_of.isoformat()},"
-        f" pool={r.draft_pool_size()})"
+        f" strategy={strategy}, pool={r.draft_pool_size()})"
     )
     typer.echo(
         "  NOTE: milestone bonuses are NOT modeled (underrates high-volume"
         " RB/WR); DST points-allowed is unprojected (underrates DSTs);"
         " under-40 FG makes are unprojected (underrates kickers, who may be"
-        " absent from the board entirely). All three are declared on every"
-        " row."
+        " absent from the board entirely); and return-yardage points are"
+        " MODELED, not projected by any source. All four are declared on"
+        " every row."
     )
 
 

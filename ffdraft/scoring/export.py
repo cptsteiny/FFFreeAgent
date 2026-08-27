@@ -30,6 +30,42 @@ WHAT THE COLUMNS MEAN
     misreport a well-covered player as single-source because of one thin
     stat.
 
+`vor` / `adjusted_vor` / `tier` / `uncertainty` / `baseline_strategy`
+    Phase 2's valuation, read back from `player_value` FOR THE ONE STRATEGY
+    THIS EXPORT NAMES.
+
+    THE `rank` COLUMN DOES NOT USE THESE. The board is still ranked by
+    `points` descending, so `rank` is the Phase 1 ordering and the valuation
+    rides alongside it. That is an OPEN QUESTION, not a settled choice --
+    design 7.1 calls for a board ranked by VOR, `engine.board._rank` already
+    sorts the frame that way, and the expert-consensus correlation only
+    improves on the VOR ordering (0.8547 against 0.7938; measured Task 16,
+    recorded in docs/DEFERRED.md 9.7 for a ruling). The practical difference
+    is large: ranked by points the top 20 holds 10 QBs, ranked by VOR it
+    holds none.
+ `player_value` holds `worst_starter`, `man_games` and
+    `adp_cutoff` side by side for the same `(season, as_of)`; the three price
+    the board very differently, so `strategy` is a required argument with no
+    default (spec 6.1) and every row carries the label of the strategy its
+    own numbers came from. A CSV that has been mailed around, re-sorted, and
+    reopened three weeks later still says which replacement level it used.
+
+    `vor` is projected points above this league's replacement level for the
+    player's position. It goes NEGATIVE below replacement and that sign is
+    kept, never clipped: "below replacement" is the single most actionable
+    fact a cheat sheet can carry. `adjusted_vor` is `vor` after the risk
+    posture; with lambda disabled -- the shipped configuration, measured and
+    chosen in Task 15 -- it equals `vor` on every row, which is the expected
+    state and not a defect. `tier` is 1-indexed with 1 the most valuable
+    block, assigned per position. `uncertainty` is the descriptive
+    cross-source disagreement score.
+
+    All four are BLANK, never 0.0, for a player carrying no priced row under
+    this strategy. A `vor` of 0.0 says "exactly at replacement level" -- a
+    real and quite different claim from "could not be priced at all".
+    `baseline_strategy` is still named on such a row, because which strategy
+    failed to price a player is itself information.
+
 `stddev_points`
     Points-level dispersion, computed as the CONSERVATIVE UPPER BOUND
 
@@ -68,11 +104,12 @@ WHAT THE COLUMNS MEAN
     approximated -- see the DST declaration below, which is the honest
     surface for that gap.
 
-THREE DECLARED OMISSIONS, ON EVERY ROW
----------------------------------------
-All three are emitted per-row, not as a file header comment, because the first
+FOUR DECLARATIONS, ON EVERY ROW
+-------------------------------
+All four are emitted per-row, not as a file header comment, because the first
 thing anyone does with a cheat sheet is open it in a spreadsheet and re-sort
-it -- which destroys a header and leaves the caveats behind.
+it -- which destroys a header and leaves the caveats behind. The first three
+declare an OMISSION; the fourth declares a PROVENANCE.
 
 `milestone_bonuses_excluded` (design spec section 1)
     This league pays per-game yardage milestone bonuses (passing 1pt@200 /
@@ -104,6 +141,22 @@ it -- which destroys a header and leaves the caveats behind.
     board cutoff entirely -- a required roster position can be absent from
     the cheat sheet with no other visible signal why.
 
+`ret_yds_modeled` (design spec 5.3)
+    NOT an omission -- a provenance warning, and the only declaration here
+    that describes something the board DOES rather than something it skips.
+    Return yardage is worth 0.05/yd in this league and no projection source
+    emits it usefully, so `returns` fits its own model on four seasons of
+    real `ret_yds` history. The grid search chose `shrink_weight = 1.000`,
+    which IS the naive prior-season baseline, so the shipped number is last
+    season's return yardage carried forward (DEFERRED 8.3). Those points are
+    a MODEL'S OUTPUT. A drafter who read them as projected would believe
+    three sources stood behind a number none of them ever emitted.
+
+    The word "modeled" is interpolated from `board.RET_YDS_MODELED` -- the
+    same constant every board row's `ret_yds_source` carries -- rather than
+    written out a second time here, so the artifact and the frame that
+    produced it cannot drift into two spellings of one fact.
+
 FAIL CLOSED
 -----------
 An empty board raises rather than writing a valid-looking header-only CSV. A
@@ -122,6 +175,7 @@ from pathlib import Path
 import duckdb
 
 from ffdraft.config import Config
+from ffdraft.engine import board
 from ffdraft.identity.registry import Registry
 from ffdraft.scoring import engine
 from ffdraft.scoring.rules import ScoringRules
@@ -135,12 +189,18 @@ COLUMNS: tuple[str, ...] = (
     "position",
     "team",
     "points",
+    "vor",
+    "adjusted_vor",
+    "tier",
+    "uncertainty",
+    "baseline_strategy",
     "stddev_points",
     "source_count",
     "stat_count",
     "milestone_bonuses_excluded",
     "dst_points_allowed_unprojected",
     "fg_under_40_unprojected",
+    "ret_yds_modeled",
 )
 
 #: Constant text of the three per-row declarations. Wording lives here rather
@@ -153,6 +213,16 @@ _FG_UNDER_40_DECLARATION = (
     " absent from the board entirely"
 )
 _FG_UNDER_40_NOT_APPLICABLE = "n/a (not a K)"
+#: Return-yardage points are the output of `returns`' own naive prior-season
+#: MODEL, not any source's projection (spec 5.3, exit criterion 6). The word
+#: "modeled" is interpolated from `board.RET_YDS_MODELED` -- the same constant
+#: every board row's `ret_yds_source` carries -- rather than spelled a second
+#: time here, so the artifact and the board frame cannot drift into saying
+#: two different things about the same number.
+_RET_YDS_MODELED_DECLARATION = (
+    f"TRUE: ret_yds points are {board.RET_YDS_MODELED} (naive prior-season"
+    " model), not projected by any source"
+)
 
 #: The tiered stats. Scored by lookup table, not a per-unit rate, so they
 #: cannot contribute to the linear points-level dispersion. Mirrors
@@ -194,12 +264,28 @@ def write_cheat_sheet(
     season: int,
     as_of: datetime,
     cfg: Config,
+    strategy: str,
     limit: int | None = None,
 ) -> int:
     """Write the ranked cheat sheet for snapshot `(season, as_of)`. Returns rows written.
 
     Ranked by `points` descending, rank 1 best. `limit` caps the rows written
     (the CLI passes `r.draft_pool_size()`); None writes the whole board.
+
+    `strategy` is REQUIRED and has no default, for the same reason
+    `board.build`'s is (spec 6.1): `player_value` holds all three
+    replacement-level strategies for the same `(season, as_of)` at once, and
+    they price the board very differently. A default here would let an
+    unvalidated strategy silently become the numbers on the artifact a human
+    drafts from, under a label saying otherwise. Every exported row NAMES the
+    strategy its `vor` came from, so the CSV can never be read out of context.
+
+    THE VALUATION COLUMNS ARE BLANK, NEVER 0.0, when the player has no
+    `player_value` row for this strategy or the row could not be priced. A
+    `vor` of 0.0 is a real and quite specific claim -- exactly replacement
+    level -- and is not the same statement as "we could not price this
+    player". `baseline_strategy` is still named on such a row: which strategy
+    failed to price a player is itself information.
 
     Display name, position, and team come from the Phase 0 registry -- the
     audited canonical identity source -- which is READ-ONLY here. No uid is
@@ -238,6 +324,21 @@ def write_cheat_sheet(
                 source_count if prior is None else max(prior, source_count)
             )
 
+    # The valuation columns, for THIS strategy only. `player_value` is keyed
+    # (player_uid, season, as_of, baseline_strategy) and holds every strategy
+    # side by side, so the filter is load-bearing: without it a player would
+    # match three rows and the export would take whichever the join emitted
+    # first -- a board silently mixing strategies under one label.
+    value_rows = con.execute(
+        """
+        SELECT player_uid, vor, adjusted_vor, tier, uncertainty
+        FROM player_value
+        WHERE season = ? AND as_of = ? AND baseline_strategy = ?
+        """,
+        [season, as_of, strategy],
+    ).fetchall()
+    values_by_uid = {row[0]: row[1:] for row in value_rows}
+
     reg = Registry.load(cfg)
 
     ranked = board.sort("points", descending=True)
@@ -268,6 +369,9 @@ def write_cheat_sheet(
             stddev_points = _points_stddev(stats_by_uid.get(uid, []), r)
             is_dst = entry.kind == "DST"
             is_k = entry.position == "K"
+            vor, adjusted_vor, tier, uncertainty = values_by_uid.get(
+                uid, (None, None, None, None)
+            )
             writer.writerow(
                 [
                     rank,
@@ -276,6 +380,16 @@ def write_cheat_sheet(
                     entry.position or "",
                     entry.team_abbr or "",
                     f"{rec['points']:.2f}",
+                    # All four blank, never 0.0, when the player carries no
+                    # priced row for this strategy -- null is not zero, and a
+                    # 0.0 vor claims "exactly replacement level".
+                    "" if vor is None else f"{float(vor):.2f}",
+                    "" if adjusted_vor is None else f"{float(adjusted_vor):.2f}",
+                    "" if tier is None else int(tier),
+                    "" if uncertainty is None else f"{float(uncertainty):.4f}",
+                    # Named even on an unpriced row: which strategy failed to
+                    # price a player is itself information.
+                    strategy,
                     # Blank, not 0.0, when unknown -- null is not zero.
                     "" if stddev_points is None else f"{stddev_points:.2f}",
                     source_counts.get(uid, ""),
@@ -283,6 +397,7 @@ def write_cheat_sheet(
                     _MILESTONE_DECLARATION,
                     _DST_PA_DECLARATION if is_dst else _DST_PA_NOT_APPLICABLE,
                     _FG_UNDER_40_DECLARATION if is_k else _FG_UNDER_40_NOT_APPLICABLE,
+                    _RET_YDS_MODELED_DECLARATION,
                 ]
             )
             written += 1

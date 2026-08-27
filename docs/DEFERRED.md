@@ -250,3 +250,136 @@ single-season fits now raise. Post-fix the guard is genuinely losable (160 losse
 multi-season trials, ratio range 0.743–1.000), which is why it could report the honest answer
 here. A guard that cannot fail is worse than no guard: it produces confident-looking validation
 that carries no information.
+
+
+---
+
+## 9. Phase 2 outcome — measured board validation (Task 16, 2026-08-27)
+
+Every number below was measured against the real database on the live 2026 snapshot
+(`season=2026`, `as_of=2026-08-23 08:36:12.821222`, 703 players, 3 sources), with
+`baseline_strategy = adp_cutoff` and lambda disabled. No network calls were made; the
+2026 projections and all four historical seasons were already complete on disk, and
+re-pulling would have stamped a new `as_of` and re-split `ensemble.aggregate`'s
+`(player_uid, season, as_of, stat)` groups.
+
+### 9.1 The three backtest decisions
+
+| # | Decision | Evidence | Status |
+|---|---|---|---|
+| 9.1a | **Baseline `adp_cutoff`.** At lambda=0: `adp_cutoff` 2013.55 vs `man_games` 1909.45 vs `worst_starter` 1806.26. Margin +104.10 = **0.44x the winner's own spread** — far stronger than the pre-backfill 0.076x, but still **not a decisive separation**. Supporting: lowest spread of the three (234.45 vs 404.33 / 441.17), best in **11 of 12 draft slots**, wins **2 of 4 seasons** (2022, 2025; `worst_starter` takes 2023, `man_games` takes 2024). This CHANGED after the backfill — the pre-backfill run crowned `man_games` on projections carrying no cross-source information at all. `runner.ADP_NOISE_SD` (6.0) remains an unfit placeholder; spec §5.8's fit was never done. | accepted |
+| 9.1b | **Lambda DISABLED — measured and rejected, not untestable.** The backfill made lambda live: it moved the score in **2482 of 2592 cells**, against **0 of 2592** before. The guard's majority-of-folds rule said *accept* at `0.5:-0.5`; the user ruled spec §5.6's intent governs, because two of the three winning folds are +0.20 and +0.30, the mean fold margin is **+3.70 against spreads of 234–441**, and the per-season optimum flips. **A SPEC CONTRADICTION IS RECORDED HERE:** §5.6 predicted a NEGATIVE `lambda_early` would protect foundation picks. Measured, every negative-early point is *actively harmful* — lambda=0 → 1909.75, `-1:1` → 1041.97, `-2:2` → 786.01. The winning grid point `0.5:-0.5` is the **sign-inverted** version of what the spec predicted. | accepted |
+| 9.1c | **Ensemble LOSES to Sleeper alone.** Parent spec open question 3 closes with a NEGATIVE result. Balanced panel [2022, 2024, 2025], each arm built and drafted identically with only the projection source differing: **sleeper 2119.36 vs ensemble 1948.85 = −170.51**, ensemble winning 1 of 3 seasons; it also loses on the full 4-season panel (−92.65). Corroborated by `rush_yds` MAE — sleeper 184.60, ensemble 188.79, fantasypros 201.48, espn 205.86 — the dilution signature. **Equal weights kept deliberately by user ruling**; a weighted ensemble was measured and converges on sleeper-alone *from below* without ever overtaking it. | accepted, ensemble kept |
+
+### 9.2 Live-data invariants (exit criterion 7) — all four PASS
+
+Asserted against the real DB, not fixtures.
+
+| Invariant | Measured | Verdict |
+|---|---|---|
+| Every projected player has a baseline and a non-null `vor` | **703 of 703** projected players carry a `player_value` row; **0** missing, **0** null `vor` | PASS |
+| Tier counts within `[3, 8]` per position **and contiguous in VOR order** | DST 3, K 3, QB 3, RB 3, TE 3, WR 5 — all in bounds; contiguity verified by re-sorting each position on descending VOR and confirming labels are non-decreasing *and* that each tier occupies one unbroken block. **0 violations across all 6 positions.** Checked, not trusted: `tiers._enforce_contiguity` was violated on real data once, because GMM components overlap and relabelling by mean cannot fix it | PASS |
+| No null `adjusted_vor` where dispersion exists | **553** rows carry a non-null `dispersion`; **0** of them have a null `adjusted_vor`. In fact **0 of 703** rows have a null `adjusted_vor` at all. `adjusted_vor == vor` on **703 of 703** rows — expected, not a defect: lambda is disabled, so `apply_risk` is inert by construction | PASS |
+| Backtest reproduces identically under its recorded seed | Replayed a 96-row slice of recorded run `70435a7a396c` (2024+2025 x 12 slots x `adp_cutoff`+`man_games` x lambda `0:0` x seeds 1,2) as fresh run `0b9dd93e65ac`. **96 of 96 rows match; max absolute delta 0.0.** Both original runs remain intact at 3024 rows each — `d9df2bc58872` (pre-backfill) and `70435a7a396c` (post-backfill) are retained deliberately | PASS |
+
+### 9.3 Expert-consensus correlation (exit criterion 5) — the VOR board is BETTER
+
+Recomputed the Phase 1 sanity check (§7.19) against the same live FantasyPros PPR expert
+consensus already on disk (513 players, 102 experts,
+`data/snapshots/fantasypros/adp/20260823T225756Z-6dac79b4`), changing only the board.
+Top 180 (`draft_pool_size`), matched by `merge_name`, Spearman on ranks. **178 of 180
+matched** in both arms — the same match rate Phase 1 reported.
+
+| Ordering | Overall Spearman | Skill positions pooled | QB | RB | WR | TE |
+|---|---|---|---|---|---|---|
+| **Raw points** (Phase 1's board, recomputed here) | **0.7938** | 0.9836 | 0.9769 | 0.9833 | 0.9420 | 0.9661 |
+| **VOR** (Phase 2's valuation) | **0.8547** | 0.9781 | 0.9403 | 0.9755 | 0.9476 | 0.9564 |
+
+**The VOR board correlates better overall: +0.0609.** The baseline is doing what §7.19
+predicted it would. Both effects §7.19 blamed for the overall gap are corrected:
+
+- **QBs**: 10 of the top 20 under raw points → **0 of the top 20** under VOR (30 → 21 in the
+  top 180). With one QB slot and no superflex, elite QBs are abundant rather than valuable.
+- **DSTs**: 23 in the top 180 under raw points → **5** under VOR.
+
+*Reproduction note, stated so the comparison is not overclaimed:* this run recomputes the
+raw-points arm at **0.7938** where §7.19 recorded **0.804**, and the pooled within-position
+figure at **0.9836** where §7.19 recorded **0.970**. Phase 1's exact pooling procedure was
+not scripted in the repo, so the two arms above were both computed by *this* method and are
+like-for-like with each other; the drift against the recorded Phase 1 figure is a difference
+in how within-position ranks are pooled, not a change in the data (the live 2026 board always
+had 3 sources, so the backfill did not touch it). **The load-bearing comparison — 0.7938 vs
+0.8547, same method, same matched set, only the ordering changed — is internally consistent.**
+
+**Within-position correlation falls very slightly (0.9836 → 0.9781).** This is expected and is
+not evidence against the baseline: VOR subtracts a per-position constant, so it is a strictly
+monotone transform *within* a position and cannot reorder it. The pooled figure moves only
+because the top-180 cut admits a different *set* of players per position (RB 41 → 59, WR 66 →
+72, QB 30 → 21, TE 22 → 20), and the newly admitted deeper players are the ones experts and
+projections disagree about most.
+
+### 9.4 G3/G4 revisit (exit criterion 8) — both gaps STAY ACCEPTED
+
+Best-to-12th spread, measured on the live board, raw points against VOR:
+
+| Position | n | Points spread | VOR spread | Delta |
+|---|---|---|---|---|
+| **DST** | 32 | **24.79** | **24.79** | +0.00 |
+| **K** | 47 | **16.83** | **16.83** | +0.00 |
+| QB | 91 | 75.15 | 75.15 | +0.00 |
+| TE | 142 | 87.59 | 87.59 | +0.00 |
+| WR | 233 | 97.20 | 97.20 | +0.00 |
+| RB | 158 | 110.43 | 110.43 | +0.00 |
+
+**VOR reveals no additional spread at all, for any position, and the reason is arithmetic
+rather than empirical:** VOR subtracts a single per-position replacement constant from every
+player at that position, so *any* within-position difference — including a best-to-12th
+spread — is identical under both. This measurement was therefore structurally incapable of
+reopening G3/G4, and that is worth recording as a limitation of exit criterion 8 as written,
+not as a clean confirmation.
+
+What the numbers do confirm is the **relative** picture §7.19 relied on, which VOR *does*
+change: DST at 24.79 and K at 16.83 remain the two flattest positions on the board, against
+RB 110.43 and WR 97.20. The DST figure reproduces Phase 1's 24.8 exactly. Every startable
+defense and kicker is still close to interchangeable, so the under-40 FG gap (§7 `G4`) and the
+DST points-allowed gap (§7 `G3`) **stay accepted**. What VOR fixed was not their internal
+spread but their *placement*: DSTs fall from 23 of the top 180 to 5.
+
+### 9.5 Defect found live in this task
+
+| # | Item | Status |
+|---|---|---|
+| 9.5a | **`ffdraft board export` exported a historical BACKTEST season as the live draft board.** Its snapshot query was a global `ORDER BY as_of DESC`, and `ffdraft backtest pull` writes historical seasons with a `pulled_at` NEWER than the live board's. Measured on the real DB at the start of this task: the first export wrote **season 2025** (the backtest board, `as_of 2026-08-25 06:57:39`) instead of **season 2026** (the live board, `as_of 2026-08-23 08:36:12`). Nothing on the artifact said so — the names are real NFL players and the numbers are real projections, just for a season already played. `board value` and `projections ensemble` both already carried the "SEASON FIRST, `as_of` SECOND" guard for exactly this reason and had their own recorded incidents; `board export` predates `backtest pull` and was never updated. **FIX:** `ORDER BY season DESC, as_of DESC`, pinned by a regression test that seeds the exact two-row shape (live 2026 at an older `as_of`, backtest 2025 at a newer one) and asserts the live player is the one exported. Mutation-tested: restoring the old query fails the test. | FIXED (Task 16) |
+
+### 9.6 Adapter quirks confirmed live
+
+| # | Item | Status |
+|---|---|---|
+| 9.6a | **ESPN projects only 93 players for 2023** (against 430–547 in its other seasons) and cannot fill a 180-pick draft. It fails closed rather than drafting a short roster. | accepted |
+| 9.6b | **The DuckDB timezone round-trip is not symmetric.** Reading a naive `TIMESTAMP` as UTC is fine, but writing a tz-aware value back stores **LOCAL** time. This cost one rollback during the historical backfill. | accepted |
+
+### 9.7 Open — the shipped CSV still ranks by points, not VOR
+
+**Not resolved in Task 16; raised for a ruling rather than adjudicated.** The plan's Task 16
+Step 1 says only to *add* the valuation columns to the cheat sheet, and that is what shipped:
+`export.write_cheat_sheet` still sorts on `points` descending, so the `rank` column of
+`board.csv` is the Phase 1 ordering with VOR carried alongside it.
+
+Three things in the design point the other way:
+
+- design §7.1 states the deliverable as a "**Ranked** board with VOR, tier and uncertainty";
+- `engine/board.py::_rank` already sorts the board frame on `vor` (then `risk_unadjusted`,
+  then `adjusted_vor`, then `player_uid`), and carries a long user ruling about exactly that
+  ordering — but nothing downstream consumes it, because the CSV re-sorts on `points`;
+- §9.3 above shows the VOR ordering is the one that satisfies exit criterion 5 (0.8547 vs
+  0.7938). Measured on the *shipped* ordering, exit criterion 5 does not improve at all,
+  because the shipped ordering is byte-for-byte the Phase 1 ordering.
+
+The practical stake, from §9.3: the shipped CSV puts **10 QBs in its top 20** and 23 DSTs in
+its top 180 — the two distortions §7.19 identified and Phase 2 was chartered to fix. A drafter
+reading the `rank` column top-down gets the Phase 1 board; the corrected board is present, but
+only as a column they must re-sort on themselves.
+
+Changing `rank` to VOR order was **not** in Task 16's stated scope, and the two requirements
+cannot both be satisfied, so it is recorded here for an explicit decision rather than made
+silently.

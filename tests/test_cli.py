@@ -904,7 +904,9 @@ def test_board_export_is_reachable_after_the_ensemble_command(cfg, tmp_path):
     assert ens.exit_code == 0, ens.stdout
 
     out = tmp_path / "board.csv"
-    board = runner.invoke(app, ["board", "export", "--out", str(out)])
+    board = runner.invoke(
+        app, ["board", "export", "--out", str(out), "--strategy", "adp_cutoff"]
+    )
 
     assert board.exit_code == 0, board.stdout
     import csv as _csv
@@ -928,7 +930,7 @@ def test_board_export_empty_message_names_a_command_that_exists(cfg):
         _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
     )
 
-    result = runner.invoke(app, ["board", "export"])
+    result = runner.invoke(app, ["board", "export", "--strategy", "adp_cutoff"])
 
     assert result.exit_code != 0
     assert "projections ensemble" in result.stdout
@@ -1196,3 +1198,63 @@ def test_backtest_report_shows_the_per_slot_breakdown(cfg, monkeypatch):
     assert "worst_starter" in out
     lowered = out.lower()
     assert "per-slot" in lowered or "per slot" in lowered or "seat" in lowered
+
+
+def test_board_export_targets_the_newest_SEASON_not_the_newest_as_of(cfg, tmp_path):
+    """MEASURED LIVE, Task 16 Step 2. `ffdraft backtest pull` loads HISTORICAL
+    seasons with a `pulled_at` NEWER than the live board's, so a global
+    `ORDER BY as_of DESC` picks a backtest season. On the real DB this
+    exported the 2025 backtest board as the 2026 draft board, and nothing on
+    the artifact says so -- the names are real NFL players and the numbers are
+    real projections, just for a season already played.
+
+    `board value` already guards this ("SEASON FIRST, as_of SECOND"); export
+    did not, because it was written before `backtest pull` existed.
+    """
+    from ffdraft.identity.registry import Registry, RegistryEntry
+
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    # The LIVE board: newest season, OLDER as_of.
+    con.execute(
+        "INSERT INTO projection_ensemble"
+        " (player_uid, season, as_of, stat, mean, stddev, source_count)"
+        " VALUES ('p00001', 2026, TIMESTAMP '2026-08-23 08:36:12', 'rec',"
+        " 100.0, 5.0, 3)"
+    )
+    # A backtest season pulled LATER -- newer as_of, older season.
+    con.execute(
+        "INSERT INTO projection_ensemble"
+        " (player_uid, season, as_of, stat, mean, stddev, source_count)"
+        " VALUES ('p00002', 2025, TIMESTAMP '2026-08-25 06:57:39', 'rec',"
+        " 200.0, 5.0, 3)"
+    )
+    con.close()
+
+    Registry(
+        [
+            RegistryEntry("p00001", "PLAYER", "Live Player", position="WR", team_abbr="KC"),
+            RegistryEntry("p00002", "PLAYER", "Backtest Player", position="WR", team_abbr="SF"),
+        ]
+    ).save(cfg)
+    cfg.league_toml.write_text(
+        _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+
+    out = tmp_path / "board.csv"
+    result = runner.invoke(
+        app, ["board", "export", "--out", str(out), "--strategy", "adp_cutoff"]
+    )
+    assert result.exit_code == 0, result.stdout
+
+    import csv as _csv
+
+    with open(out, newline="", encoding="utf-8") as f:
+        rows = list(_csv.reader(f))
+    header, body = rows[0], rows[1:]
+    uids = [row[header.index("player_uid")] for row in body]
+    assert uids == ["p00001"], (
+        "export targeted the newest as_of rather than the newest SEASON -- it"
+        f" wrote the backtest board ({uids}) as the live draft board"
+    )
+    assert "season=2026" in result.stdout, result.stdout

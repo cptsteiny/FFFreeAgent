@@ -105,7 +105,9 @@ def test_cheat_sheet_is_ranked_by_points_descending(cfg, con, r, tmp_path):
     )
 
     out = tmp_path / "board.csv"
-    written = export.write_cheat_sheet(con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg)
+    written = export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg, strategy="adp_cutoff"
+    )
 
     assert written == 3
     rows = _read(out)
@@ -138,7 +140,10 @@ def test_every_row_declares_that_milestone_bonuses_are_excluded(cfg, con, r, tmp
     )
 
     out = tmp_path / "board.csv"
-    export.write_cheat_sheet(con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg)
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
 
     rows = _read(out)
     header, body = rows[0], rows[1:]
@@ -183,7 +188,10 @@ def test_every_kicker_row_declares_the_under_40_fg_gap(cfg, con, r, tmp_path):
     )
 
     out = tmp_path / "board.csv"
-    export.write_cheat_sheet(con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg)
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
 
     rows = _read(out)
     header, body = rows[0], rows[1:]
@@ -211,7 +219,10 @@ def test_non_kicker_rows_declare_fg_gap_not_applicable(cfg, con, r, tmp_path):
     )
 
     out = tmp_path / "board.csv"
-    export.write_cheat_sheet(con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg)
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
 
     rows = _read(out)
     header, body = rows[0], rows[1:]
@@ -233,7 +244,10 @@ def test_source_count_is_exported_so_thin_projections_are_visible(cfg, con, r, t
     )
 
     out = tmp_path / "board.csv"
-    export.write_cheat_sheet(con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg)
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
 
     rows = _read(out)
     header, body = rows[0], rows[1:]
@@ -266,7 +280,10 @@ def test_names_with_commas_survive_the_csv_round_trip(cfg, con, r, tmp_path):
     )
 
     out = tmp_path / "board.csv"
-    export.write_cheat_sheet(con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg)
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
 
     rows = _read(out)
     header, body = rows[0], rows[1:]
@@ -277,3 +294,320 @@ def test_names_with_commas_survive_the_csv_round_trip(cfg, con, r, tmp_path):
     row = body[0]
     assert len(row) == len(header)
     assert row[header.index("display_name")] == "Smith, Jr."
+
+
+# ---------------------------------------------------------------------------
+# Task 16: the valuation columns.
+#
+# Phase 2 produced VOR, tiers, uncertainty and a risk-adjusted value, and the
+# cheat sheet is where a human meets them. Two things must be true on the
+# artifact and cannot be checked anywhere else:
+#
+#   - the valuation number a row shows is the one `player_value` holds for the
+#     strategy the row NAMES. A board that silently mixes strategies, or
+#     labels an `adp_cutoff` VOR as `worst_starter`, looks entirely correct.
+#   - return-yardage points are MODELED, never projected (spec 5.3). A drafter
+#     who reads them as projected believes a source stands behind a number no
+#     source ever emitted.
+# ---------------------------------------------------------------------------
+
+
+def _insert_value(
+    con,
+    player_uid: str,
+    *,
+    strategy: str,
+    vor: float | None,
+    tier: int | None,
+    uncertainty: float | None,
+    adjusted_vor: float | None,
+    points: float = 0.0,
+    dispersion: float | None = None,
+) -> None:
+    """Insert one `player_value` row for the export to read back.
+
+    Written explicitly per test rather than through a shared seeder so each
+    assertion's dependencies are visible in the test that makes it.
+    """
+    con.execute(
+        "INSERT INTO player_value (player_uid, season, as_of, baseline_strategy,"
+        " points, milestone_points, ret_yds_points, vor, dispersion,"
+        " adjusted_vor, tier, uncertainty, source_count)"
+        " VALUES (?, ?, ?, ?, ?, 0.0, 0.0, ?, ?, ?, ?, ?, 3)",
+        [
+            player_uid, SEASON, AS_OF, strategy, points, vor, dispersion,
+            adjusted_vor, tier, uncertainty,
+        ],
+    )
+
+
+def test_cheat_sheet_carries_the_valuation_columns(cfg, con, r, tmp_path):
+    """VOR, tier, uncertainty, adjusted_vor and the strategy that produced
+    them are on the artifact, joined per-player from `player_value`."""
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _insert(con, "p00002", "rec", 50.0, 5.0, 3)
+    _seed_registry(
+        cfg,
+        [
+            RegistryEntry("p00001", "PLAYER", "Best Player", position="WR", team_abbr="KC"),
+            RegistryEntry("p00002", "PLAYER", "Next Player", position="WR", team_abbr="SF"),
+        ],
+    )
+    _insert_value(
+        con, "p00001", strategy="adp_cutoff", vor=42.5, tier=1,
+        uncertainty=0.25, adjusted_vor=42.5,
+    )
+    _insert_value(
+        con, "p00002", strategy="adp_cutoff", vor=-7.25, tier=3,
+        uncertainty=0.75, adjusted_vor=-7.25,
+    )
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    for column in ("vor", "tier", "uncertainty", "adjusted_vor", "baseline_strategy"):
+        assert column in header, f"{column} missing from {header}"
+
+    uid_i = header.index("player_uid")
+    by_uid = {row[uid_i]: row for row in body}
+
+    best = by_uid["p00001"]
+    assert float(best[header.index("vor")]) == pytest.approx(42.5)
+    assert best[header.index("tier")] == "1"
+    assert float(best[header.index("uncertainty")]) == pytest.approx(0.25)
+    assert float(best[header.index("adjusted_vor")]) == pytest.approx(42.5)
+    assert best[header.index("baseline_strategy")] == "adp_cutoff"
+
+    # A NEGATIVE vor must survive as a negative number, not be clipped to 0 or
+    # blanked. Below replacement level is the single most actionable fact on a
+    # cheat sheet -- it means "do not draft this player for this slot".
+    nxt = by_uid["p00002"]
+    assert float(nxt[header.index("vor")]) == pytest.approx(-7.25)
+    assert nxt[header.index("tier")] == "3"
+
+
+def test_valuation_columns_come_from_the_named_strategy_only(cfg, con, r, tmp_path):
+    """`player_value` is keyed by strategy and holds all three at once. The
+    export must read the one it was asked for -- a board showing man_games
+    numbers under an adp_cutoff label is indistinguishable from a correct one."""
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _seed_registry(
+        cfg,
+        [RegistryEntry("p00001", "PLAYER", "Only Player", position="WR", team_abbr="KC")],
+    )
+    _insert_value(
+        con, "p00001", strategy="adp_cutoff", vor=42.5, tier=1,
+        uncertainty=0.25, adjusted_vor=42.5,
+    )
+    _insert_value(
+        con, "p00001", strategy="man_games", vor=999.0, tier=8,
+        uncertainty=0.99, adjusted_vor=999.0,
+    )
+    _insert_value(
+        con, "p00001", strategy="worst_starter", vor=-999.0, tier=7,
+        uncertainty=0.01, adjusted_vor=-999.0,
+    )
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="man_games",
+    )
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    assert len(body) == 1
+    row = body[0]
+    assert float(row[header.index("vor")]) == pytest.approx(999.0)
+    assert row[header.index("tier")] == "8"
+    assert row[header.index("baseline_strategy")] == "man_games"
+
+
+def test_unvalued_player_carries_blank_valuation_not_zero(cfg, con, r, tmp_path):
+    """Null is not zero. A player with no `player_value` row -- or a row whose
+    vor could not be computed -- must show BLANK, never 0.0. A 0.0 VOR reads
+    as "exactly replacement level", a real and quite different claim from
+    "we could not price this player at all"."""
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _insert(con, "p00002", "rec", 50.0, 5.0, 3)
+    _seed_registry(
+        cfg,
+        [
+            RegistryEntry("p00001", "PLAYER", "Priced", position="WR", team_abbr="KC"),
+            RegistryEntry("p00002", "PLAYER", "Unpriced", position="WR", team_abbr="SF"),
+        ],
+    )
+    _insert_value(
+        con, "p00001", strategy="adp_cutoff", vor=10.0, tier=1,
+        uncertainty=0.5, adjusted_vor=10.0,
+    )
+    # p00002 deliberately has NO player_value row at all.
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    uid_i = header.index("player_uid")
+    by_uid = {row[uid_i]: row for row in body}
+
+    unpriced = by_uid["p00002"]
+    assert unpriced[header.index("vor")] == ""
+    assert unpriced[header.index("tier")] == ""
+    assert unpriced[header.index("uncertainty")] == ""
+    assert unpriced[header.index("adjusted_vor")] == ""
+    # The strategy label is still named: the row was BUILT under that
+    # strategy and simply could not be priced by it. Blanking the label too
+    # would lose which strategy failed to price the player.
+    assert unpriced[header.index("baseline_strategy")] == "adp_cutoff"
+
+
+def test_every_row_declares_return_yards_are_modeled_not_projected(cfg, con, r, tmp_path):
+    """Spec 5.3 / exit criterion 6. `ret_yds` points come from `returns`' own
+    naive prior-season model, not from any projection source. The declaration
+    reuses `board.RET_YDS_MODELED` rather than a second spelling of the same
+    fact, so the artifact and the board frame cannot disagree."""
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _insert(con, "p00002", "ret_yds", 400.0, 20.0, 2)
+    _seed_registry(
+        cfg,
+        [
+            RegistryEntry("p00001", "PLAYER", "A Receiver", position="WR", team_abbr="KC"),
+            RegistryEntry("p00002", "PLAYER", "A Returner", position="WR", team_abbr="SF"),
+        ],
+    )
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    assert "ret_yds_modeled" in header
+    decl_i = header.index("ret_yds_modeled")
+
+    assert body, "no rows written -- the declaration cannot be checked"
+    for row in body:
+        value = row[decl_i].strip()
+        # Affirmative on EVERY row, like the other three declarations: the
+        # board's ret_yds points are modeled for everyone, including players
+        # whose modeled contribution happens to be zero.
+        assert value.lower().startswith("true"), row
+        assert "modeled" in value.lower(), row
+        assert "not projected" in value.lower(), row
+
+
+def test_ret_yds_declaration_reuses_the_board_engines_constant(cfg, con, r, tmp_path):
+    """The label must BE `board.RET_YDS_MODELED`, not a lookalike string. Two
+    independent spellings of "modeled" drift the moment one is edited, and the
+    drift is invisible on the artifact."""
+    from ffdraft.engine import board as board_engine
+
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _seed_registry(
+        cfg,
+        [RegistryEntry("p00001", "PLAYER", "A Receiver", position="WR", team_abbr="KC")],
+    )
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    value = body[0][header.index("ret_yds_modeled")]
+    assert board_engine.RET_YDS_MODELED in value, (
+        f"declaration {value!r} does not carry"
+        f" board.RET_YDS_MODELED ({board_engine.RET_YDS_MODELED!r})"
+    )
+
+
+# --- Two extra discriminating tests ----------------------------------------
+# Neither restates an assertion above. The first pins the SHAPE of the file
+# against a class of bug the value join newly makes possible; the second pins
+# the CLI's refusal to invent a strategy, which is where an unvalidated
+# choice would actually enter the artifact in practice.
+
+
+def test_every_row_has_exactly_as_many_fields_as_the_header(cfg, con, r, tmp_path):
+    """The value join reads a 4-tuple per player and unpacks it inline. A
+    join that returned a different arity -- or a `.get` default of the wrong
+    length -- writes rows of the wrong WIDTH, which silently shifts every
+    column after `points` by one. The CSV still parses, still sorts, and
+    every declaration still reads as valid text; only the numbers are now
+    under the wrong headers.
+
+    Deliberately mixes a priced player, an unpriced player, a DST and a K, so
+    every conditional branch that writes a cell is exercised in one file.
+    """
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _insert(con, "p00002", "rec", 60.0, None, 1)
+    _insert(con, "p00003", "fgm_40_49", 10.0, 1.0, 2)
+    _insert(con, "p00004", "def_sacks", 40.0, 3.0, 2)
+    _seed_registry(
+        cfg,
+        [
+            RegistryEntry("p00001", "PLAYER", "Priced WR", position="WR", team_abbr="KC"),
+            RegistryEntry("p00002", "PLAYER", "Unpriced WR", position="WR", team_abbr="SF"),
+            RegistryEntry("p00003", "PLAYER", "A Kicker", position="K", team_abbr="NYJ"),
+            RegistryEntry("p00004", "DST", "A Defense", position="DST", team_abbr="BAL"),
+        ],
+    )
+    _insert_value(
+        con, "p00001", strategy="adp_cutoff", vor=10.0, tier=1,
+        uncertainty=0.5, adjusted_vor=10.0,
+    )
+    _insert_value(
+        con, "p00004", strategy="adp_cutoff", vor=3.0, tier=2,
+        uncertainty=None, adjusted_vor=3.0,
+    )
+
+    out = tmp_path / "board.csv"
+    written = export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg,
+        strategy="adp_cutoff",
+    )
+    assert written == 4
+
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    assert header == list(export.COLUMNS), (
+        "the written header drifted from the declared COLUMNS tuple"
+    )
+    assert len(body) == 4
+    for row in body:
+        assert len(row) == len(header), (
+            f"row has {len(row)} fields against a {len(header)}-field header:"
+            f" every column after the shift is now mislabelled -- {row}"
+        )
+
+
+def test_board_export_refuses_to_invent_a_strategy(cfg, tmp_path):
+    """Spec 6.1 at the surface a human actually uses. `player_value` holds
+    three strategies at once for the same snapshot; if the CLI picked one
+    itself, an unvalidated replacement level would become the numbers on the
+    artifact with nothing in the invocation recording the choice."""
+    from typer.testing import CliRunner
+
+    from ffdraft.cli import app
+
+    result = CliRunner().invoke(app, ["board", "export", "--out", str(tmp_path / "b.csv")])
+
+    assert result.exit_code != 0, (
+        "board export accepted a missing --strategy and chose one itself"
+    )
+    assert not (tmp_path / "b.csv").exists(), (
+        "a CSV was written despite no strategy having been chosen"
+    )
