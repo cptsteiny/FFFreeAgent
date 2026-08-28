@@ -78,13 +78,11 @@ def starter_slots(r: ScoringRules) -> dict[str, int]:
     which both normalize this dict and both document why -- this function was
     the one consumer that did not, and it is the fourth instance of that seam.
     """
-    from ffdraft.identity.normalize import normalize_position
-
-    return {
-        (slot if slot in NON_POSITION_SLOTS else normalize_position(slot)):
-            count * r.teams
-        for slot, count in r.roster.items()
-    }
+    # Keys are ALREADY canonical -- `ScoringRules` normalizes at construction
+    # (see `rules._canonical_roster` for the four defects that motivated it).
+    # Do NOT re-normalize here: a second site is how the two spellings drift
+    # apart again.
+    return {slot: count * r.teams for slot, count in r.roster.items()}
 
 
 @dataclass(frozen=True)

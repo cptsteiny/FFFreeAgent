@@ -69,6 +69,40 @@ def _tier_lookup(tiers: dict[int, float], value: float) -> float:
     return tiers[max(eligible)]
 
 
+def _canonical_roster(roster: dict[str, object]) -> dict[str, int]:
+    """Roster slots keyed by CANONICAL position codes.
+
+    `league.toml` spells the defense slot `DEF`; `identity.normalize` maps
+    DEF/D-ST to `DST`, which is what the registry, every board and every
+    `player_value` row carry. Normalizing HERE, once, is what stops the seam
+    that has already produced four separate defects -- each one a consumer
+    that read this dict and forgot to normalize:
+
+      * bench slots filed under "BN" made 40% of every roster unscoreable
+      * draft_sim's `DEF` made all 32 defenses undraftable (raised at pick
+        169 of 180)
+      * roster_score's `DEF` would have scored a drafted defense 0 all season
+      * starter_slots' `DEF` made the DST replacement level the BEST defense,
+        so 31 of 32 defenses priced negative
+
+    `FLEX` (and `BN`) are SLOTS, not positions: `normalize_position` has no
+    business mapping them, and mapping them would lose the flex slot count.
+    """
+    from ffdraft.engine.types import NON_POSITION_SLOTS
+    from ffdraft.identity.normalize import normalize_position
+
+    out: dict[str, int] = {}
+    for slot, count in roster.items():
+        key = slot if slot in NON_POSITION_SLOTS else normalize_position(slot)
+        if key in out:
+            raise ValueError(
+                f"roster slots {slot!r} and another entry both normalize to"
+                f" {key!r}; league.toml must not name the same position twice"
+            )
+        out[key] = int(count)
+    return out
+
+
 def load_rules(path: str | PathLike[str]) -> ScoringRules:
     """Load and validate a `league.toml` scoring rules file.
 
@@ -108,7 +142,7 @@ def load_rules(path: str | PathLike[str]) -> ScoringRules:
         name=str(league["name"]),
         teams=int(league["teams"]),
         bench_slots=int(league["bench_slots"]),
-        roster={k: int(v) for k, v in roster.items()},
+        roster=_canonical_roster(roster),
         points_per_unit=points_per_unit,
         fg_tiers=fg_tiers,
         dst_points_allowed=dst_points_allowed,

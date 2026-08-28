@@ -41,3 +41,28 @@ def test_an_unknown_stat_name_in_the_file_is_rejected(tmp_path):
     )
     with pytest.raises(ValueError, match="rush_ydz"):
         rules.load_rules(bad)
+
+
+def test_roster_keys_are_canonical_positions_not_the_leagues_spelling():
+    """THE SEAM THAT CAUSED FOUR DEFECTS, closed at the source.
+
+    `league.toml` spells the defense slot `DEF`; the canonical code is `DST`,
+    which is what the registry, every board and every `player_value` row
+    carry. Normalizing at construction means no consumer can read a raw
+    `DEF` -- previously each of the four consumers had to remember, and the
+    fourth did not, silently, for months.
+
+    `FLEX` is a SLOT, not a position, and must pass through untouched or
+    flex allocation loses its slot count.
+    """
+    from ffdraft.scoring import rules
+
+    r = rules.load_rules("league.toml")
+
+    assert "DST" in r.roster, f"expected canonical DST, got {sorted(r.roster)}"
+    assert "DEF" not in r.roster, "the league's DEF spelling must not survive"
+    assert r.roster["DST"] == 1
+    assert r.roster["FLEX"] == 2      # slot, not a position -- unnormalized
+    assert r.roster["QB"] == 1
+    # The SHAPE is unchanged -- this is a rename, not a re-count.
+    assert sum(r.roster.values()) == 9
