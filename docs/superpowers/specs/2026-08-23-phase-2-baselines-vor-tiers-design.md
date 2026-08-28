@@ -264,6 +264,26 @@ adjusted_vor = vor + λ(round) × dispersion
 λ_early is expected negative (protect foundation picks) and λ_late positive (chase upside when
 the floor is already low), but **both are fit by the backtest, not asserted.**
 
+> **MEASURED 2026-08-27 — THE SIGN CONVENTION ABOVE IS CONTRADICTED BY THE DATA, AND λ SHIPS
+> DISABLED.** Do not inherit the predicted signs into Phase 5 or any later risk model; re-measure.
+>
+> λ could not be tested at all until ESPN and Sleeper history was backfilled for 2022–2025: the
+> term is `λ(round) × dispersion`, `dispersion` is the CROSS-SOURCE spread, and all four backtest
+> seasons were single-source, so λ multiplied a null on every row and moved the score in **0 of
+> 2592 cells**. After the backfill it moved **2482 of 2592**.
+>
+> With it finally live, **every negative-early grid point is actively harmful** — pooled means:
+> λ=0 → 1909.75, `-0.5:0.5` → 1722.70, `-1:1` → 1041.97, `-2:2` → 786.01. The only point that
+> beat λ=0 was the **sign-inverted** `0.5:-0.5` (1913.46), which was added purely as a sanity
+> check on this theory.
+>
+> Even that winner does not survive the guard's intent. Out-of-sample folds: +50.02 / +0.20 /
+> +0.30 / −35.70 — a mean margin of **+3.70 against roster spreads of 234–441**, with two of the
+> three "wins" indistinguishable from zero and the per-season optimum flipping (2022–23 prefer
+> `0.5:-0.5`; 2024–25 prefer `-0.5:0.0`). Per user ruling this section's own intent governs — *"a
+> tuning parameter that cannot demonstrate value is a liability"* — so **λ ships disabled as a
+> MEASURED REJECTION**, not as an untestable one. See `DEFERRED.md` §9.1b.
+
 **The guard is non-negotiable:** the fitted λ must beat λ=0 on held-out seasons. With four
 seasons the fit is viable but not generous, so the comparison is out-of-sample (fit on three,
 evaluate on the fourth, rotated). **If λ does not beat λ=0, Phase 2 ships λ=0** and records that

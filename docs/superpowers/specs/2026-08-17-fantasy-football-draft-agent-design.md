@@ -231,6 +231,43 @@ The generalizable rules, now enforced in the code:
 - **Replay tests.** Record a real `draftresults` sequence; re-run it through the live engine deterministically.
 - **Property tests.** Survival curves monotonic in pick number; probabilities in [0,1]; VOR ordering stable under monotone scoring transforms.
 
+### 7.1 Phase-exit verification requirements (added 2026-08-27, after Phase 2)
+
+**Every significant defect this project has shipped — thirteen across three phases — passed a
+green test suite.** Not one was caught by the tests. Each needed real data or an independent
+probe. The four requirements below are what actually caught them, and they are cheap. Each
+remaining phase must satisfy all four before it is declared done.
+
+**1. State and check live-data invariants.** *(Standing since the 2026-08-23 replan.)* Name the
+properties that must hold on the real database and assert them there, not on fixtures. Phase 2's
+four: every projected player priced (703/703), tier counts in `[3,8]` and contiguous in VOR order
+(0 violations across 6 positions), no null `adjusted_vor` where dispersion exists (0 of 553), and
+the backtest reproducible under its recorded seed (96/96, delta 0.0).
+
+**2. Mutation-test every guard.** A guard that cannot fail is worse than none — it reads as a
+check and is decoration. Phase 2 shipped one guard *algebraically incapable* of failing (0 losses
+in 300 trials), and its final review found six more unpinned behaviors that all passed a green
+suite. **Break the thing each guard protects and confirm a test fails.** Phase 2's tally: 17
+planted mutants, 17 caught.
+
+**3. Reproduce the load-bearing claim independently.** The recurring trap is **a fixture that
+cannot express the failure** — a single-season fixture hiding a cross-season merge; evenly-spaced
+synthetic VOR that cannot produce overlapping GMM components; a test asserting
+`sum(slots.values())`, which a wrong *key* leaves unchanged; an ordering test seeding no priced
+rows, so every value was null and it could not tell two orderings apart. When a subagent or
+reviewer reports a result, verify the claim on running code before accepting it. In Phase 2 this
+caught an over-generalized proof (byte-identical on one season only because those rows had no
+ties) and confirmed a Critical finding that reopened a shipped decision.
+
+**4. Check that the artifact does not refute itself.** For anything a human acts on, state one
+internal consistency check and run it. Phase 2's cheat sheet printed a `points` column that
+disagreed with the `vor` beside it on **174 of 180 rows**, worst by 100 points, while a
+declaration read *"milestone bonuses not modeled"* on a board that models them. The ranking was
+correct; the printed numbers contradicted it. The check was one query — within a position,
+`points − vor` is the replacement level and must be constant. **A wrong number a user can check
+against another number on the same page is worse than a missing one, because it discredits the
+parts that are right.**
+
 ---
 
 ## 8. Phasing
@@ -359,9 +396,9 @@ Every phase separates work into **Research** (unknowns that must be resolved bef
 
 **Research required:**
 
-- **Empirically measure `draftresults` latency during a live draft.** The documentation says it populates during a draft; actual lag is unverified and is the key unknown for this phase. Test against a Yahoo mock draft.
+- **Empirically measure `draftresults` latency during a live draft.** The documentation says it populates during a draft; actual lag is unverified and is the key unknown for this phase. Test against a Yahoo mock draft. *(Phase 3b only — Yahoo is still blocked; see the split below.)*
 - Confirm draft order availability timing (~30 min pre-draft per FantasyPros).
-- Validate survival-curve fit against real ADP stddev data.
+- ~~Validate survival-curve fit against real ADP stddev data.~~ **RESOLVED AS A PLANNING GAP, 2026-08-27 — and it is a blocker, not a research question.** `survival` is specified in §3.3 as *"ADP mean + stddev, logistic CDF"*, but **neither ingested ADP source carries a stddev**: FantasyPros and Sleeper both emit a bare point `adp` and nothing else (measured). A two-source spread can proxy it — the sources do disagree usefully (326 players in both; median |Δ| 9.1 picks, p90 67.5) — but two points is not a distribution, and a CDF fitted to it is a shape asserted rather than measured. **FFCalculator (Appendix A) has the real thing and was never ingested.** Verified live 2026-08-27: `GET fantasyfootballcalculator.com/api/v1/adp/ppr?teams=12&year=2026` → HTTP 200, 267 players, fields including `stdev`, `high`, `low` and `times_drafted` (Gibbs adp 1.5 stdev 0.7). Free, no auth, commercial use permitted, and drawn from **real drafts** rather than an expert consensus — the right substrate for a survival curve. **Add the adapter as the first task of Phase 3a**, so `survival` is designed against real data instead of a proxy. This is one adapter against a working unauthenticated endpoint, following five existing patterns — not a spike.
 
 **Detailed design required:**
 
@@ -385,9 +422,11 @@ Every phase separates work into **Research** (unknowns that must be resolved bef
 
 **Exit criteria:**
 
-- Full pipeline exercised end-to-end against at least 3 Sleeper mock drafts and at least 1 Yahoo mock draft.
-- Recommendations render in under 1 s measured end-to-end from pick-event receipt to updated dashboard. (This is a separate budget from the sub-100 ms engine recompute in §3.3; the difference is polling, serialization, and render.)
+- ~~Full pipeline exercised end-to-end against at least 3 Sleeper mock drafts and at least 1 Yahoo mock draft.~~ **RE-AIMED 2026-08-27:** the Yahoo half is unreachable (blocked since Phase 0, three phases running), so the criterion as written cannot be met for reasons unrelated to the code. **Replace with: one full dry run against the real 2026 board with manually entered picks**, which exercises the identical path — board state, survival, VONA, recommendation — without the blocked dependency. Sleeper mocks remain valuable if time allows; they are no longer the gate.
+- Recommendations render in under 1 s measured end-to-end from pick-event receipt to updated dashboard. (This is a separate budget from the sub-100 ms engine recompute in §3.3; the difference is polling, serialization, and render.) **Note this is a DASHBOARD requirement.** If the dashboard is cut for time (see the 9-day scope in the 2026-08-27 replan), the binding budget is the engine recompute alone — a CLI that prints the ranked recommendation after each entered pick delivers the same decision support.
 - Offline mode verified by disabling the network mid-mock.
+
+> **PHASE 3 IS SPLIT — 3a (no Yahoo) / 3b (Yahoo sync).** Proposed in the 2026-08-23 replan §4 and reaffirmed 2026-08-27. Yahoo has been blocked since Phase 0 and remains blocked **9 days before the draft**, so the blocked dependency must be the optional half, not the foundation. **3a:** manual pick entry, board state, survival from FFCalculator ADP, roster marginal value, VONA, tier cliffs, offline mode — all of which work without a credential. **3b:** poller, token bucket, pick-event diffing, reconciliation. Slots in unchanged if the credential lands; costs nothing if it does not. See `docs/superpowers/specs/2026-08-27-replan-after-phase-2.md` §3 for the 9-day scope, including what is explicitly cut.
 
 ---
 
@@ -484,7 +523,7 @@ Every phase separates work into **Research** (unknowns that must be resolved bef
 |---|---|---|---|---|
 | 1 | Yahoo Fantasy API Terms of Use — legal page 404'd during research; needs direct retrieval and reading | Research | **Partly resolved 2026-08.** The general YDN API Terms (REV 3-2022) were located and read: they impose a **24-hour retention limit on Yahoo _user_ data** (manager/team names, guids), which is implemented as the `yahoo_user` retention class. The **Fantasy-specific** terms URL still 404s publicly — registration is the only way to read them, so capturing them verbatim to `docs/reference/` remains open (`DEFERRED.md` §1.3). **As of 2026-08-22 this is the only Phase 0 exit criterion with no workaround:** every other non-Yahoo criterion has been met, and the two remaining auth/league-settings criteria have partial substitutes (a hand-written `league.toml`, per §5.2), but the terms cannot be read without an approved developer app | Phase 0 |
 | 2 | Real-world `draftresults` latency during a live draft | Research | Empirical test | Phase 3 |
-| 3 | Whether the ensemble beats the best single source | Research | Backtest | Phase 2 (may change design) |
+| 3 | Whether the ensemble beats the best single source | Research | **RESOLVED 2026-08-27 — NEGATIVE. The ensemble LOSES.** Measured with the draft-outcome metric (not a proxy), each arm built and drafted identically with only the projection source differing, on the balanced panel [2022, 2024, 2025]: **sleeper 2119.36 vs ensemble 1948.85 = −170.51**, the ensemble winning only 1 of 3 seasons head-to-head; it also loses on the full 4-season panel (−92.65). Corroborated independently by projection accuracy (rush_yds MAE: sleeper 184.60, **ensemble 188.79**, fantasypros 201.48, espn 205.86) — the ensemble sits BETWEEN the best source and the worse two, which is the dilution signature. **Answering it at all required backfilling ESPN and Sleeper history for 2022–2025**, since all four backtest seasons were single-source until then. **By user ruling the equal-weight ensemble ships anyway**, with the measurement recorded in `league.toml`; a weighted ensemble was investigated and converges on sleeper-alone *from below* without ever overtaking it, so it was not built. Re-assess when a new source with historical projections is added, or when 2026 actuals land | Phase 2 — **resolved; design consequence accepted deliberately** |
 | 4 | Player identity resolution coverage across six ID schemes | Risk | **RESOLVED 2026-08-21: 98.77% (322/326 draft-relevant, 4 blocking), `ffdraft doctor` exits 0.** Measured against a full live pull of five sources (39,140 rows) resolved into a promoted 12,404-entry registry, reproduced across three independent runs. The 4 misses are genuinely absent players, not threshold misses. **Note this was achieved WITHOUT Yahoo** — the earlier prediction that a sixth source would be needed to clear 98% was wrong, which materially reduces how much Yahoo gates. **But the same run exposed the real risk, which was never coverage:** the fuzzy tier fired for the first time and merged 42 pairs of *different people* into one uid each, permanently (the registry is append-only). See §5.1's identity rules, `DEFERRED.md` §2.1/§2.4/§2.5, and `docs/superpowers/specs/2026-08-21-evidence-gated-fuzzy-design.md`. **The lesson: coverage was the stated risk; merge correctness was the actual one.** A high coverage number says nothing about whether the merges behind it are right | Phase 0 — **coverage resolved; merge correctness is the standing risk** |
 | 5 | Sleeper's undocumented endpoints could be blocked at any time (maintainer's own warning) | Risk | Mitigated by multi-source design | Phase 1 |
 | 6 | `ffanalytics` maintenance status (last major release 2022) | Research | Inspection | Phase 1 |
@@ -505,7 +544,7 @@ Every phase separates work into **Research** (unknowns that must be resolved bef
 | ESPN | `kona_player_info` view + `X-Fantasy-Filter` header | Free | Unofficial but historically stable. ESPN's own projections |
 | Yahoo | OAuth2 | Free | Consensus projections; also the authoritative source for this league's scoring |
 | ffanalytics (R) | Scraper library | Free | Aggregates CBS, ESPN, FantasyPros, FantasySharks, FFToday, NumberFire, FFNerd, NFL.com, RTSports, Walterfootball. Has average/robust/weighted aggregation. Last major release 2022 |
-| FFCalculator ADP | `api/v1/adp/ppr?teams=12&year=2026` | Free, commercial OK | Real-draft ADP **with standard deviation** — required input for survival curves. Daily updates. Attribution requested |
+| FFCalculator ADP | `api/v1/adp/ppr?teams=12&year=2026` | Free, commercial OK | Real-draft ADP **with standard deviation** — required input for survival curves. Daily updates. Attribution requested. **NOT YET INGESTED, AND IT IS THE ONLY SOURCE OF THE `stdev` `survival` NEEDS** — FantasyPros and Sleeper both emit a bare point `adp`. **Verified live 2026-08-27:** HTTP 200, 267 players, fields `adp, adp_formatted, bye, high, low, name, player_id, position, stdev, team, times_drafted` (Gibbs adp 1.5 stdev 0.7). No auth. First task of Phase 3a |
 | nflverse / nflreadpy | Python/R | Free | Play-by-play back to 1999. Not projections — this is the backtest and calibration substrate |
 | Fantasy Nerds | Official REST | Unknown (page 403'd) | Free key returns sample data only |
 | 4for4 | Web + Draft Hero sync | $29–59/season | Consistently top-ranked accuracy. No API; CSV export |

@@ -548,3 +548,48 @@ the f-string fails that test and nothing else.
 
 ---
 
+## 10. Carried into Phase 3 (from the Phase 2 whole-branch review, 2026-08-27)
+
+Three items that are cheap now and expensive later. Recorded here so they are not re-derived.
+
+### 10.1 Normalize `r.roster` once, inside `ScoringRules` — DO THIS BEFORE PHASE 3a
+
+**Four separate defects in this project were the same defect:** a roster/position key crossing a
+module boundary unnormalized.
+
+| # | Where | Symptom |
+|---|---|---|
+| 1 | `draft_sim` bench slots (`BN`) | 40% of every roster silently unscoreable |
+| 2 | `draft_sim` / `league.toml` `DEF` | all 32 defenses undraftable; raised at pick 169 of 180 |
+| 3 | `roster_score` `DEF` | a drafted defense would have scored 0 all season |
+| 4 | `types.starter_slots` `DEF` (§9.8) | DST replacement level was the **best** defense; 31 of 32 negative |
+
+Each was fixed individually; the class was never closed. `league.toml` says `DEF`,
+`normalize_position` maps it to the canonical `DST`, and every consumer must remember — the
+fourth one did not, invisibly, until a whole-branch review went looking.
+
+**Phase 3 adds `roster` marginal-value logic — a fifth consumer of exactly this dict.**
+Normalizing inside `ScoringRules` closes the class rather than the instance. `scoring/rules.py`
+was frozen for Phase 2, which is the only reason fix #4 landed in `starter_slots`.
+`types.NON_POSITION_SLOTS` already names the `FLEX`/`BN` exception the normalization must
+respect. Estimated cost: one change plus a test.
+
+### 10.2 `ADP_NOISE_SD = 6.0` is an unfit placeholder
+
+`runner.ADP_NOISE_SD` is the opponent-noise scale in the draft simulator. Design §5.8 says it
+*"is itself fit from how far real drafts deviate from ADP"*; **that fit was never done.** It is
+held constant across every strategy and λ point, so it cannot bias any comparison made so far —
+but the shipped baseline margin (0.77× spread) is not so wide that an unvalidated constant is
+irrelevant. FFCalculator's `stdev` and `times_drafted` fields (§10.1's sibling item, and now
+verified live) are the natural substrate for finally fitting it.
+
+### 10.3 `ensemble_vs_single_source` reports feasibility only
+
+`backtest/analysis.py::ensemble_vs_single_source` reports *whether* the comparison can be made
+per season; the comparison itself was never written, because until the 2026-08-27 backfill no
+season had both multiple sources and actuals. The answer in §9.1c was produced by a scratchpad
+script (`scratchpad/ensemble_vs_single.py`), which is an operator action, not product code. **If
+this becomes a shipped feature it needs a home in `analysis.py` with tests** — the reviewer
+flagged the gap and it is real, just not draft-blocking.
+
+---
