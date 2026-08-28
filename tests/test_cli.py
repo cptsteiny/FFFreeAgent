@@ -1258,3 +1258,349 @@ def test_board_export_targets_the_newest_SEASON_not_the_newest_as_of(cfg, tmp_pa
         f" wrote the backtest board ({uids}) as the live draft board"
     )
     assert "season=2026" in result.stdout, result.stdout
+
+
+# ---------------------------------------------------------------------------
+# Task 9: `ffdraft draft start` -- the interactive draft CLI.
+# ---------------------------------------------------------------------------
+
+
+def test_draft_start_requires_a_slot():
+    """Your seat determines every survival calculation -- there is no
+    defensible default, and a wrong one silently misprices the whole draft."""
+    result = runner.invoke(app, ["draft", "start"])
+    assert result.exit_code != 0
+    assert "--slot" in result.stdout or "--slot" in str(result.output)
+
+
+def test_draft_start_refuses_a_slot_outside_the_league(cfg, monkeypatch):
+    """Seat 13 in a 12-team league is a typo, and it would produce a snake
+    order that silently never matches a real pick."""
+    import shutil
+    shutil.copy(_REPO_LEAGUE_TOML, cfg.league_toml)
+    result = runner.invoke(app, ["draft", "start", "--slot", "13"])
+    assert result.exit_code != 0
+    assert "13" in result.stdout
+
+
+def _seed_draft_fixture(cfg, *, both_seasons: bool = True):
+    """A minimal but COMPLETE draft board: player_value + registry + ADP.
+
+    Two seasons on purpose when `both_seasons`, arranged exactly as the real
+    database is arranged: the LIVE season (2026) carries the OLDER `as_of`,
+    and the season-2025 BACKTEST rows carry a NEWER one. That inversion is the
+    only thing that lets a season-ordering test detect the defect at all -- a
+    fixture with one season, or with the newer season also carrying the newer
+    timestamp, passes under BOTH orderings and pins nothing.
+
+    The two seasons carry DISJOINT player sets with distinguishable names, so
+    which season was loaded is readable straight off the recommendation list.
+    """
+    from datetime import datetime as _dt
+
+    from ffdraft.data import snapshot as _snapshot
+    from ffdraft.identity.registry import Registry, RegistryEntry
+
+    live_as_of = _dt(2026, 8, 23, 8, 36, 12)
+    backtest_as_of = _dt(2026, 8, 25, 6, 57, 39)  # NEWER as_of, OLDER season
+
+    # Enough players that every starting slot can be filled and the QB-run
+    # question is askable: 6 QB, 6 RB, 6 WR, 3 TE, 2 K, 2 DST.
+    shape = [("QB", 6), ("RB", 6), ("WR", 6), ("TE", 3), ("K", 2), ("DST", 2)]
+
+    live: list[tuple[str, str, str, float]] = []
+    n = 0
+    for pos, count in shape:
+        for i in range(count):
+            n += 1
+            live.append((f"p{n:05d}", f"Live {pos}{i + 1}", pos, 200.0 - n * 3.0))
+
+    backtest = [
+        (f"b{i:05d}", f"Backtest Guy{i}", "WR", 500.0 - i) for i in range(1, 6)
+    ]
+
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    for uid, _name, _pos, vor in live:
+        con.execute(
+            "INSERT INTO player_value (player_uid, season, as_of,"
+            " baseline_strategy, points, vor, adjusted_vor, tier,"
+            " source_count) VALUES (?, 2026, ?, 'adp_cutoff', ?, ?, ?, 1, 3)",
+            [uid, live_as_of, vor + 50.0, vor, vor],
+        )
+    if both_seasons:
+        for uid, _name, _pos, vor in backtest:
+            # THE TRAP: an OLDER season with a NEWER as_of. A global
+            # `ORDER BY as_of DESC` selects THESE rows.
+            con.execute(
+                "INSERT INTO player_value (player_uid, season, as_of,"
+                " baseline_strategy, points, vor, adjusted_vor, tier,"
+                " source_count) VALUES (?, 2025, ?, 'adp_cutoff', ?, ?, ?, 1,"
+                " 3)",
+                [uid, backtest_as_of, vor + 50.0, vor, vor],
+            )
+
+    entries = [
+        RegistryEntry(
+            uid, "DST" if pos == "DST" else "PLAYER", name,
+            merge_name=name.lower().replace(" ", ""), position=pos,
+            team_abbr="KC",
+        )
+        for uid, name, pos, _vor in live
+    ]
+    entries += [
+        RegistryEntry(
+            uid, "PLAYER", name, merge_name=name.lower().replace(" ", ""),
+            position="WR", team_abbr="SF",
+        )
+        for uid, name, _pos, _vor in backtest
+    ]
+    Registry(entries).save(cfg)
+
+    # The FFCalculator market, under its OWN entity. Both seasons' players are
+    # priced, so a wrong-season board is NOT rejected for want of an ADP --
+    # it would run happily and print the wrong names, which is the whole
+    # point of the defect.
+    adp_rows = [
+        {
+            "ffcalculator_id": uid,
+            "display_name": name,
+            "merge_name": name.lower().replace(" ", ""),
+            "position": pos,
+            "team_abbr": "KC",
+            "adp": float(i + 1),
+            "adp_stdev": 5.0,
+            "adp_high": 1.0,
+            "adp_low": 20.0,
+            "times_drafted": 100,
+        }
+        for i, (uid, name, pos, _vor) in enumerate(live + [
+            (u, nm, "WR", v) for u, nm, _p, v in backtest
+        ])
+    ]
+    _snapshot.write_snapshot(
+        cfg, con, "ffcalculator", pipeline.FFCALCULATOR_ADP_ENTITY,
+        pl.DataFrame(adp_rows),
+        retention_class="derived",
+        now=datetime(2026, 8, 28, 14, 16, 37, tzinfo=timezone.utc),
+    )
+    con.close()
+
+    cfg.league_toml.write_text(
+        _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    return live, backtest
+
+
+def test_draft_start_targets_the_newest_SEASON_not_the_newest_as_of(cfg):
+    """*** THE ORDERING TRAP, AND IT HAS ALREADY SHIPPED ONCE HERE. ***
+
+    `ffdraft backtest pull` stamps HISTORICAL seasons with a pull timestamp
+    NEWER than the live board's. On the real database season 2026 carries
+    as_of 2026-08-23 08:36:12 while the season-2025 BACKTEST rows carry
+    2026-08-25 06:57:39 -- two days newer. A global `ORDER BY as_of DESC`
+    therefore serves the 2025 backtest board as the 2026 draft board: real
+    players, real projections, wrong season, nothing on screen saying so.
+
+    THE FIXTURE IS WHAT MAKES THIS TEST REAL. It seeds BOTH seasons with the
+    inversion above and with DISJOINT player sets, so the two orderings
+    produce visibly different output. Under the wrong ordering the board is
+    the five 'Backtest Guy' rows and the header reads season=2025; a
+    single-season fixture would pass either way and pin nothing.
+    """
+    _seed_draft_fixture(cfg)
+
+    result = runner.invoke(app, ["draft", "start", "--slot", "3"], input="quit\n")
+    assert result.exit_code == 0, result.stdout
+    assert "season=2026" in result.stdout, (
+        "the draft loaded the newest as_of rather than the newest SEASON --"
+        f" it is drafting off the backtest board.\n{result.stdout}"
+    )
+    assert "Backtest Guy" not in result.stdout, (
+        "a season-2025 backtest player was recommended as a 2026 draft"
+        f" pick.\n{result.stdout}"
+    )
+    assert "Live QB1" in result.stdout or "Live RB1" in result.stdout, result.stdout
+
+
+def test_draft_start_prints_the_pick_my_next_picks_and_recommendations(cfg):
+    """Seat 3 of 12 picks 3, 22, 27, 46 -- the numbers survival is computed
+    against. If they are not on screen, a wrong seat cannot be caught by eye."""
+    _seed_draft_fixture(cfg)
+
+    result = runner.invoke(app, ["draft", "start", "--slot", "3"], input="quit\n")
+    assert result.exit_code == 0, result.stdout
+    out = result.stdout
+    assert "Overall pick 1" in out, out
+    assert "my next picks: 3, 22" in out, out
+    assert "my roster (0): (empty)" in out, out
+    # Ten recommendations, each carrying its sentence (parent spec 3.3).
+    assert "10." in out, out
+    assert "chance he lasts to pick" in out or "likely still there" in out, out
+
+
+def test_draft_start_marks_picks_and_tracks_my_own_roster(cfg):
+    """Picks 1 and 2 belong to other seats; pick 3 is MINE. A pick that lands
+    on my seat must join my roster, because roster need reprices everything
+    after it."""
+    _seed_draft_fixture(cfg)
+
+    result = runner.invoke(
+        app,
+        ["draft", "start", "--slot", "3"],
+        input="Live RB1\nLive RB2\nLive WR1\nquit\n",
+    )
+    assert result.exit_code == 0, result.stdout
+    out = result.stdout
+    assert "picked: Live RB1" in out, out
+    assert "*** YOUR PICK ***" in out, out
+    # After three picks, only the third (overall pick 3) is mine.
+    assert "my roster (1): Live WR1 (WR)" in out, out
+
+
+def test_draft_start_reprompts_on_an_ambiguous_name_without_marking_anyone(cfg):
+    """'Live RB' matches six players. Guessing marks the WRONG player, and the
+    mistake is invisible until several picks later -- so it must re-prompt
+    with the candidates and leave the board untouched."""
+    _seed_draft_fixture(cfg)
+
+    result = runner.invoke(
+        app,
+        ["draft", "start", "--slot", "3"],
+        input="Live RB\nLive RB1\nquit\n",
+    )
+    assert result.exit_code == 0, result.stdout
+    out = result.stdout
+    assert "matches 6 players" in out, out
+    assert "Type more of the name" in out, out
+    # The refused entry marked NOBODY: the very next turn is still pick 1.
+    assert out.count("Overall pick 1") == 2, out
+    assert "picked: Live RB1" in out, out
+
+
+def test_draft_start_undo_untracks_a_pick_that_was_mine(cfg):
+    """A mis-entry under a 60-second clock is a certainty. `undo` must remove
+    the player from MY roster too, or a corrected mistake leaves a phantom
+    player there for the rest of the draft."""
+    _seed_draft_fixture(cfg)
+
+    result = runner.invoke(
+        app,
+        ["draft", "start", "--slot", "3"],
+        input="Live RB1\nLive RB2\nLive WR1\nundo\nroster\nquit\n",
+    )
+    assert result.exit_code == 0, result.stdout
+    out = result.stdout
+    assert "undid: Live WR1" in out, out
+    assert "roster is empty" in out, out
+
+
+def test_draft_start_stops_recommending_a_position_once_its_slots_are_full(cfg):
+    """This league starts ONE QB. Once I hold one, a second QB is bench depth
+    (0.25x) and must stop crowding out players who still fill a slot --
+    otherwise the tool recommends a backup QB over a starting flex."""
+    _seed_draft_fixture(cfg)
+
+    # Seat 1 picks 1, 24, 25, 48. Taking a QB first means my SECOND turn is
+    # scored with the QB slot already filled.
+    before = runner.invoke(
+        app, ["draft", "start", "--slot", "1"], input="quit\n"
+    )
+    assert before.exit_code == 0, before.stdout
+
+    picks = ["Live QB1"] + [f"Live WR{i}" for i in (1, 2, 3)] + [
+        f"Live RB{i}" for i in (1, 2, 3)
+    ]
+    after = runner.invoke(
+        app,
+        ["draft", "start", "--slot", "1"],
+        input="\n".join(picks + ["quit", ""]),
+    )
+    assert after.exit_code == 0, after.stdout
+
+    # The LAST recommendation block, after my QB slot is filled.
+    last_block = after.stdout.rsplit("=" * 74, 1)[-1]
+    assert "QBx1" not in last_block, (
+        "the QB starting slot still reads open after a QB was drafted:"
+        f"\n{last_block}"
+    )
+    for line in last_block.splitlines():
+        if " QB   " in line and "fills a starting slot" in line:
+            raise AssertionError(
+                "a QB is still credited with filling a starting slot after the"
+                f" only QB slot was filled:\n{line}"
+            )
+
+
+def test_draft_start_fails_closed_when_league_toml_has_no_baseline_strategy(cfg):
+    """The [valuation] key is the ONLY sanctioned default (spec 6.1). With it
+    absent there is nothing to fall back TO -- the three strategies price the
+    board very differently, and inventing one here would be the unvalidated
+    choice that rule exists to prevent, inside the command a human drafts
+    from."""
+    _seed_draft_fixture(cfg)
+    stripped = _REPO_LEAGUE_TOML.read_text(encoding="utf-8").replace(
+        'baseline_strategy = "adp_cutoff"', "# removed for this test"
+    )
+    assert "baseline_strategy" not in stripped
+    cfg.league_toml.write_text(stripped, encoding="utf-8")
+
+    result = runner.invoke(app, ["draft", "start", "--slot", "3"], input="quit\n")
+    assert result.exit_code != 0, result.stdout
+    assert "baseline_strategy" in result.stdout, result.stdout
+
+
+def test_draft_start_fails_closed_with_no_valued_board(cfg):
+    """An empty `player_value` must refuse, not present an empty board. A
+    draft tool that shows nothing at pick 1 is discovered at the table."""
+    cfg.league_toml.write_text(
+        _REPO_LEAGUE_TOML.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    con = db.connect(cfg)
+    db.apply_schema(con)
+    con.close()
+
+    result = runner.invoke(app, ["draft", "start", "--slot", "3"], input="quit\n")
+    assert result.exit_code != 0, result.stdout
+    assert "board value" in result.stdout, result.stdout
+
+
+def test_draft_start_accepts_the_lowest_and_highest_legal_seat(cfg):
+    """The range check must be inclusive at BOTH ends: an off-by-one that
+    rejected seat 12 (or seat 1) would refuse a legitimate draft."""
+    _seed_draft_fixture(cfg)
+    for seat in (1, 12):
+        result = runner.invoke(
+            app, ["draft", "start", "--slot", str(seat)], input="quit\n"
+        )
+        assert result.exit_code == 0, (seat, result.stdout)
+    for seat in ("0", "-1", "13"):
+        result = runner.invoke(
+            app, ["draft", "start", "--slot", seat], input="quit\n"
+        )
+        assert result.exit_code != 0, (seat, result.stdout)
+        assert seat.lstrip("-") in result.stdout, (seat, result.stdout)
+
+
+def test_draft_start_resolves_the_adp_snapshot_against_cfg_root_not_the_cwd(
+    cfg, monkeypatch, tmp_path
+):
+    """`snapshot_log.path` is stored REPO-ROOT-RELATIVE, so reading it bare
+    resolves against the process CWD. That works only while the CWD happens to
+    be the repo root -- and it has already shipped as a defect in this project
+    once. Running from elsewhere must still find the market."""
+    _seed_draft_fixture(cfg)
+    elsewhere = tmp_path / "somewhere-else"
+    elsewhere.mkdir()
+    # `load_config()` roots itself at the CWD, so a bare chdir would just build
+    # a DIFFERENT (empty) Config and prove nothing. The production condition
+    # being pinned is root != CWD: the Config stays rooted at the seeded
+    # fixture while the process runs from somewhere else entirely. A bare
+    # `pl.read_parquet(path)` resolves `snapshot_log.path` against `elsewhere`
+    # and raises FileNotFoundError; `Path(cfg.root) / path` finds it.
+    monkeypatch.setattr(cli, "load_config", lambda root=None: cfg)
+    monkeypatch.chdir(elsewhere)
+
+    result = runner.invoke(app, ["draft", "start", "--slot", "3"], input="quit\n")
+    assert result.exit_code == 0, result.stdout
+    assert "FFCalculator ADP" in result.stdout, result.stdout

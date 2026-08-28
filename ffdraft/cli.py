@@ -26,6 +26,8 @@ from ffdraft.data.ratelimit import RateLimiter
 from ffdraft.identity import resolve as rz
 from ffdraft.identity.review import build_review, render_review
 from ffdraft.engine import board as board_engine
+from ffdraft.engine import recommend
+from ffdraft.engine import roster as roster_mod
 from ffdraft.engine import types as engine_types
 from ffdraft.projections import ensemble
 from ffdraft.scoring import export, rules
@@ -41,6 +43,7 @@ data_app = typer.Typer(help="Snapshot and retention management.")
 history_app = typer.Typer(help="Historical actuals pulls.")
 backtest_app = typer.Typer(help="Historical projection + ADP pulls for the backtest.")
 adp_app = typer.Typer(help="ADP pulls (FantasyFootballCalculator).")
+draft_app = typer.Typer(help="Live draft.")
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(league_app, name="league")
@@ -52,6 +55,7 @@ app.add_typer(data_app, name="data")
 app.add_typer(history_app, name="history")
 app.add_typer(backtest_app, name="backtest")
 app.add_typer(adp_app, name="adp")
+app.add_typer(draft_app, name="draft")
 
 #: Message shown for any command that needs Tasks 12-15 (Yahoo auth / league pull),
 #: which are not implemented yet -- blocked on a Yahoo developer credential.
@@ -1268,6 +1272,446 @@ def data_purge() -> None:
     cfg, con = _ctx()
     purged = retention.purge_expired(cfg, con)
     typer.echo(f"purged {len(purged)} expired snapshot(s)")
+
+
+# ---------------------------------------------------------------------------
+# `ffdraft draft` -- the live draft loop (Task 9).
+# ---------------------------------------------------------------------------
+
+#: How many recommendations the loop prints each turn.
+_RECOMMEND_COUNT = 10
+
+#: Commands the loop understands that are NOT a player name.
+_QUIT_WORDS = frozenset({"quit", "q", "exit"})
+
+
+def _validated_baseline_strategy(league_toml: pathlib.Path) -> str:
+    """`[valuation] baseline_strategy` from league.toml. Fails closed.
+
+    THIS IS THE ONLY SANCTIONED DEFAULT (spec 6.1). `player_value` holds all
+    three replacement-level strategies for the same snapshot at once and they
+    price the board very differently, so a hardcoded fallback here would be
+    exactly the unvalidated choice that rule exists to prevent -- arriving in
+    the one command a human actually drafts from. The key was written by
+    `backtest report` with the run_id that produced it; if it is absent the
+    backtest has not reported, and there is nothing to fall back TO.
+    """
+    import tomllib
+
+    with open(league_toml, "rb") as fh:
+        data = tomllib.load(fh)
+    strategy = data.get("valuation", {}).get("baseline_strategy")
+    if not strategy:
+        raise ValueError(
+            "league.toml has no [valuation] baseline_strategy -- refusing to"
+            " invent one. The three replacement-level strategies price the"
+            " board very differently and none is defensible unmeasured; run"
+            " `ffdraft backtest run` then `ffdraft backtest report` and record"
+            " the winner (spec 6.1)."
+        )
+    return engine_types.validate_strategy(str(strategy))
+
+
+def _newest_value_season(
+    con: duckdb.DuckDBPyConnection, strategy: str
+) -> tuple[int, datetime]:
+    """The (season, as_of) of the LIVE board for `strategy`.
+
+    *** SEASON FIRST, as_of SECOND. *** The same rule, and the same measured
+    reason, as `projections ensemble`, `board value` and `board export`:
+    `ffdraft backtest pull` stamps HISTORICAL seasons with a pull timestamp
+    NEWER than the live board's, so a global `ORDER BY as_of DESC` selects a
+    backtest season. On the real database right now, season 2026 carries
+    as_of 2026-08-23 08:36:12 while the season-2025 BACKTEST rows carry
+    2026-08-25 06:57:39 -- two days newer. Ordering by as_of alone would serve
+    the 2025 backtest board as the 2026 draft board: real players, real
+    projections, wrong season, and nothing on screen saying so. This exact
+    defect has already shipped once in this project.
+    """
+    row = con.execute(
+        "SELECT season, as_of FROM player_value WHERE baseline_strategy = ?"
+        " ORDER BY season DESC, as_of DESC LIMIT 1",
+        [strategy],
+    ).fetchone()
+    if row is None:
+        raise ValueError(
+            f"player_value has no rows for baseline_strategy={strategy!r} --"
+            f" nothing to draft from. Run `ffdraft board value --strategy"
+            f" {strategy}` first."
+        )
+    return int(row[0]), row[1]
+
+
+def _ffcalculator_adp(
+    cfg, con: duckdb.DuckDBPyConnection, registry, board_uids: set[str]
+) -> tuple[dict[str, float], dict[str, float]]:
+    """{uid: adp} and {uid: adp_stdev} from the newest FFCalculator snapshot.
+
+    FFCalculator is the ONLY source carrying a dispersion, which is the entire
+    input `survival` fits its curve from -- so it is read from its OWN entity,
+    `adp_ffcalculator`, never the shared `adp` entity FantasyPros writes.
+
+    *** THE PATH IS RESOLVED AGAINST `cfg.root`, NOT THE PROCESS CWD. ***
+    `snapshot_log.path` is stored repo-root-relative (`write_snapshot` logs
+    `rel.as_posix()`), so reading it bare works only while the CWD happens to
+    be the repo root -- which has already shipped as a defect in this project
+    (see `backtest.runner.adp_for_season`). Under any relocated Config, every
+    isolated test Config included, the bare path raises FileNotFoundError.
+
+    FFCalculator has NO `player_xref` rows (it is not an identity source, and
+    the real DB carries xref for sleeper/fantasypros/espn only), so the join
+    is on the registry's own `(merge_name, position)` key. MEASURED on the
+    real board: 262 of 265 ADP rows match. The three that do not (Kenny
+    Gainwell, Chig Okonkwo, Andy Borregales) simply leave those board players
+    with a NULL adp, which is correct and handled downstream.
+    """
+    from ffdraft.identity.normalize import normalize_position
+
+    path = pipeline.newest_snapshot_path(
+        con, "ffcalculator", pipeline.FFCALCULATOR_ADP_ENTITY
+    )
+    if path is None:
+        raise ValueError(
+            "no FantasyFootballCalculator ADP snapshot -- refusing to draft"
+            " without a market to price survival against. It is the only"
+            " source carrying adp_stdev. Run `ffdraft adp pull`."
+        )
+    adp = pl.read_parquet(pathlib.Path(cfg.root) / path / "data.parquet")
+
+    by_key: dict[tuple[str, str], str] = {}
+    for uid in board_uids:
+        entry = registry.by_uid.get(uid)
+        if entry is None or not entry.merge_name or not entry.position:
+            continue
+        by_key[(entry.merge_name, normalize_position(entry.position))] = uid
+
+    adps: dict[str, float] = {}
+    stdevs: dict[str, float] = {}
+    for row in adp.iter_rows(named=True):
+        uid = by_key.get(
+            (row["merge_name"], normalize_position(row["position"] or ""))
+        )
+        if uid is None:
+            continue
+        # NULL IS NOT ZERO, on either column. A missing adp means the market
+        # never ranked him; a missing stdev means the dispersion was never
+        # measured, and `survival.attach` substitutes the POSITION median and
+        # flags the row rather than taking a fabricated 0.0.
+        if row["adp"] is not None:
+            adps[uid] = float(row["adp"])
+        if row["adp_stdev"] is not None:
+            stdevs[uid] = float(row["adp_stdev"])
+
+    if not adps:
+        raise ValueError(
+            "the FFCalculator ADP snapshot matched no board player at all --"
+            " refusing to draft against an empty market. Re-run `ffdraft"
+            " identity resolve` and `ffdraft adp pull`."
+        )
+    return adps, stdevs
+
+
+def _load_draft_board(
+    cfg, con: duckdb.DuckDBPyConnection, *, strategy: str
+) -> tuple[pl.DataFrame, int, datetime, int]:
+    """The board `recommend.rank` consumes, plus the season/as_of it came from.
+
+    Returns (frame, season, as_of, adp_matched). The frame carries exactly
+    `player_uid, display_name, position, vor, tier, adp, adp_stdev`.
+
+    `.pl()` is NOT used on the duckdb result: this environment has no pyarrow,
+    so the frame is built from `fetchall()` by hand.
+
+    A board row with no ADP row keeps a NULL `adp` -- never 0.0. An undrafted
+    player is not "the first overall pick", and `survival.attach` handles a
+    null adp explicitly (survival 0.0, flagged estimated). Filling a zero
+    would make every unmatched player look like the most certainly-gone name
+    on the board.
+    """
+    from ffdraft.identity.normalize import normalize_position
+    from ffdraft.identity.registry import Registry
+
+    season, as_of = _newest_value_season(con, strategy)
+
+    rows = con.execute(
+        "SELECT player_uid, vor, tier FROM player_value"
+        " WHERE season = ? AND as_of = ? AND baseline_strategy = ?"
+        " AND vor IS NOT NULL",
+        [season, as_of, strategy],
+    ).fetchall()
+    if not rows:
+        raise ValueError(
+            f"no player_value rows with a non-null vor for season={season}"
+            f" as_of={as_of} strategy={strategy!r} -- refusing to draft from a"
+            f" board with no valuation. Run `ffdraft board value --strategy"
+            f" {strategy}`."
+        )
+
+    # READ-ONLY. The registry is append-only and this command never assigns a
+    # uid; `get_or_assign` is not called anywhere on this path.
+    registry = Registry.load(cfg)
+
+    uids: list[str] = []
+    names: list[str] = []
+    poss: list[str] = []
+    vors: list[float] = []
+    tiers: list[int | None] = []
+    for uid, vor, tier in rows:
+        entry = registry.by_uid.get(uid)
+        if entry is None or not entry.position:
+            # Fail closed. `roster.open_slots` RAISES on a uid it cannot
+            # position, so a board carrying a positionless player would blow
+            # up mid-draft the moment he is taken -- refuse now, at startup,
+            # where there is still time to fix it.
+            raise ValueError(
+                f"board player {uid!r} has no registry position -- refusing to"
+                " build a board that cannot be scored against roster need."
+                " Re-run `ffdraft identity resolve`."
+            )
+        uids.append(uid)
+        names.append(entry.display_name)
+        poss.append(normalize_position(entry.position))
+        vors.append(float(vor))
+        tiers.append(None if tier is None else int(tier))
+
+    adp_by_uid, stdev_by_uid = _ffcalculator_adp(cfg, con, registry, set(uids))
+
+    frame = pl.DataFrame(
+        {
+            "player_uid": uids,
+            "display_name": names,
+            "position": poss,
+            "vor": vors,
+            "tier": tiers,
+            "adp": [adp_by_uid.get(u) for u in uids],
+            "adp_stdev": [stdev_by_uid.get(u) for u in uids],
+        },
+        schema={
+            "player_uid": pl.Utf8,
+            "display_name": pl.Utf8,
+            "position": pl.Utf8,
+            "vor": pl.Float64,
+            "tier": pl.Int64,
+            "adp": pl.Float64,
+            "adp_stdev": pl.Float64,
+        },
+    )
+    return frame, season, as_of, len(adp_by_uid)
+
+
+def _render_turn(session, board: pl.DataFrame, r, positions: dict[str, str]) -> None:
+    """One turn's whole screen: where we are, my roster, and what to take."""
+    state = session.state()
+    overall = state.overall_pick
+    rnd = (overall - 1) // state.teams + 1
+    mine = session._is_my_pick(overall)
+
+    typer.echo("")
+    typer.echo("=" * 74)
+    marker = "   *** YOUR PICK ***" if mine else ""
+    typer.echo(f"Overall pick {overall}  (round {rnd}){marker}")
+
+    upcoming = state.my_next_picks(count=2)
+    if upcoming:
+        typer.echo(f"  my next picks: {', '.join(str(p) for p in upcoming)}")
+    else:
+        typer.echo("  my next picks: none left")
+
+    if state.my_uids:
+        held = ", ".join(
+            f"{session.players[u][0]} ({session.players[u][1]})"
+            for u in state.my_uids
+        )
+    else:
+        held = "(empty)"
+    typer.echo(f"  my roster ({len(state.my_uids)}): {held}")
+
+    open_now = roster_mod.open_slots(state, r, positions=positions)
+    unfilled = ", ".join(
+        f"{pos}x{n}" for pos, n in sorted(open_now.items()) if n > 0
+    )
+    typer.echo(f"  open starting slots: {unfilled or '(all starters filled)'}")
+
+    try:
+        recs = recommend.rank(
+            board, state, r, positions=positions, count=_RECOMMEND_COUNT
+        )
+    except ValueError as exc:
+        # The board is empty (every player drafted). Say so rather than
+        # printing an empty list that reads as "nobody is worth taking".
+        typer.echo(f"  no recommendations: {exc}")
+        return
+
+    typer.echo("")
+    typer.echo(
+        f"  {'#':>2}  {'PLAYER':<24} {'POS':<4} {'VOR':>7} {'VONA':>7}"
+        f" {'SURV':>5}  REASON"
+    )
+    for i, rec in enumerate(recs, start=1):
+        typer.echo(
+            f"  {i:>2}. {rec.display_name[:24]:<24} {rec.position:<4}"
+            f" {rec.vor:>7.1f} {rec.vona:>7.1f} {rec.survival_next:>5.0%}"
+            f"  {rec.reason}"
+        )
+
+
+@draft_app.command("start")
+def draft_start(
+    slot: int = typer.Option(
+        ...,
+        "--slot",
+        help=(
+            "YOUR draft seat, 1..teams. REQUIRED -- your seat determines every"
+            " survival calculation, and a wrong one silently misprices the"
+            " entire draft rather than failing."
+        ),
+    ),
+) -> None:
+    """The live draft loop: type each pick, get ranked advice after every one.
+
+    THE ONE COMMAND THIS PROJECT EXISTS FOR. It wires the valued board
+    (`player_value`), the FFCalculator market (`adp_ffcalculator`), the snake
+    order (`engine.types.DraftState`), roster need (`engine.roster`), survival
+    (`engine.survival`) and VONA (`engine.recommend`) into a single screen a
+    human can read under a 60-second clock.
+
+    `--slot` IS REQUIRED AND HAS NO DEFAULT, deliberately. Seat 3 in a 12-team
+    league picks 3, 22, 27, 46; seat 4 picks 4, 21, 28, 45. Survival is
+    computed against those numbers, so a wrong seat does not fail loudly -- it
+    prices every single recommendation against a pick that will never happen,
+    for the whole draft. It is also RANGE-CHECKED against this league's team
+    count: seat 13 in a 12-team league is a typo whose snake order never
+    matches a real pick.
+
+    THE BOARD IS SELECTED SEASON-FIRST, as_of SECOND. See
+    `_newest_value_season` -- ordering by as_of alone serves the backtest
+    board as the draft board, and that has already shipped once here.
+
+    LOOP COMMANDS: a player name (any unambiguous substring), `undo`,
+    `roster`, `quit`. An ambiguous name RE-PROMPTS with the candidates listed
+    rather than guessing: marking the wrong player corrupts survival, roster
+    need and VONA for every subsequent pick, and the mistake is invisible
+    until several picks later.
+    """
+    from ffdraft.live import state as live_state
+
+    cfg, con = _ctx()
+
+    if not cfg.league_toml.exists():
+        typer.echo("league.toml not found -- cannot draft without league settings.")
+        raise typer.Exit(1)
+    r = rules.load_rules(cfg.league_toml)
+
+    # RANGE-CHECKED BEFORE ANYTHING ELSE, and the offending seat is PRINTED:
+    # the whole point is that the operator sees the number they typed.
+    if slot < 1 or slot > r.teams:
+        typer.echo(
+            f"--slot {slot} is not a seat in this {r.teams}-team league"
+            f" (valid seats are 1..{r.teams}). Refusing to draft: a seat"
+            " outside the league produces a snake order that never matches a"
+            " real pick, and every survival number would be computed against"
+            " it."
+        )
+        raise typer.Exit(1)
+
+    try:
+        strategy = _validated_baseline_strategy(cfg.league_toml)
+        board, season, as_of, adp_matched = _load_draft_board(
+            cfg, con, strategy=strategy
+        )
+    except ValueError as exc:
+        # Every fail-closed condition above: no validated strategy, an unknown
+        # one, no valued board, a positionless board player, a missing or
+        # unmatched ADP snapshot. Reported readably rather than as a raw
+        # traceback; each message already names its own remedy.
+        typer.echo("Cannot start the draft:")
+        typer.echo(f"  {exc}")
+        raise typer.Exit(1) from exc
+
+    rounds = r.draft_pool_size() // r.teams
+    players = {
+        row["player_uid"]: (row["display_name"], row["position"])
+        for row in board.iter_rows(named=True)
+    }
+    # ONE complete mapping, built once and passed to every call.
+    # `roster.open_slots` / `marginal_multiplier` RAISE on a uid in
+    # `state.my_uids` they cannot position, so a partial mapping would fail
+    # the moment I drafted the player it was missing.
+    positions = {uid: pos for uid, (_, pos) in players.items()}
+
+    session = live_state.DraftSession(
+        teams=r.teams, rounds=rounds, draft_slot=slot, players=players
+    )
+
+    typer.echo(
+        f"Drafting from seat {slot} of {r.teams}, {rounds} rounds"
+        f" ({r.draft_pool_size()} picks)."
+    )
+    typer.echo(
+        f"  board: {board.height} player(s), season={season}"
+        f" as_of={as_of.isoformat()} strategy={strategy}"
+    )
+    typer.echo(
+        f"  market: {adp_matched} of {board.height} board player(s) have an"
+        " FFCalculator ADP (the rest keep a NULL adp, never 0.0)"
+    )
+    typer.echo("  commands: <player name> | undo | roster | quit")
+
+    while True:
+        _render_turn(session, board, r, positions)
+
+        try:
+            line = input("\npick> ").strip()
+        except EOFError:
+            # stdin closed -- the CliRunner case, and a piped run. Stop
+            # cleanly rather than spinning on an endless empty read.
+            typer.echo("\n(end of input)")
+            break
+
+        if not line:
+            continue
+        low = line.lower()
+
+        if low in _QUIT_WORDS:
+            typer.echo("Done.")
+            break
+
+        if low == "roster":
+            st = session.state()
+            if not st.my_uids:
+                typer.echo("  roster is empty")
+            for uid in st.my_uids:
+                name, pos = session.players[uid]
+                typer.echo(f"  {pos:<4} {name}")
+            continue
+
+        if low == "undo":
+            try:
+                uid = session.undo()
+            except ValueError as exc:
+                typer.echo(f"  {exc}")
+                continue
+            typer.echo(f"  undid: {session.players[uid][0]}")
+            continue
+
+        try:
+            uid = session.mark_pick(line)
+        except live_state.AmbiguousPlayer as exc:
+            # RE-PROMPT, never guess. The candidates are printed so the
+            # operator can type more of the name -- three seconds against a
+            # corrupted board.
+            typer.echo(f"  {exc}")
+            continue
+        except (live_state.UnknownPlayer, live_state.AlreadyDrafted) as exc:
+            typer.echo(f"  {exc}")
+            continue
+
+        name, pos = session.players[uid]
+        typer.echo(f"  picked: {name} ({pos})")
+
+        if len(session.state().picked) >= r.draft_pool_size():
+            typer.echo("\nDraft complete.")
+            break
 
 
 @app.command("doctor")
