@@ -720,9 +720,25 @@ def build(
     unknown_positions = sorted(board_positions - known)
     if unknown_positions:
         measured = residuals["residual_sd"].to_list()
-        fallback = (
-            float(sum(measured) / len(measured)) if measured else 0.0
-        )
+        if not measured:
+            # FAIL CLOSED rather than fall back to 0.0. The comment above
+            # promises the fallback is the board-wide residual SD and
+            # explicitly "not 0.0" -- but with NOTHING measured there is no
+            # board-wide SD to fall back to, and 0.0 would flow through
+            # `distribution.build` as spread = 0.0, i.e. PERFECT CERTAINTY,
+            # for every player on the board. That is the "null is not zero"
+            # rule inverted in the one branch the comment says it is not.
+            # Reachable only when no position has any measured residual, which
+            # means the historical join produced nothing -- a degraded input,
+            # not a board worth shipping.
+            raise ValueError(
+                "no position has a measured historical residual, so there is"
+                " no board-wide residual SD to substitute for"
+                f" {', '.join(unknown_positions)} -- refusing to price"
+                " uncertainty as 0.0, which would report every player as"
+                " perfectly certain. Run `ffdraft history pull` first."
+            )
+        fallback = float(sum(measured) / len(measured))
         residuals = pl.concat(
             [
                 residuals,
