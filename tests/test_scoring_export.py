@@ -145,7 +145,7 @@ def test_unpriced_players_fall_back_to_a_deterministic_order(cfg, con, r, tmp_pa
     assert points[0] == pytest.approx(100.0)
 
 
-def test_every_row_declares_that_milestone_bonuses_are_excluded(cfg, con, r, tmp_path):
+def test_every_row_declares_the_milestone_bonus_provenance(cfg, con, r, tmp_path):
     """Spec section 1: the omission must be visible on the artifact a human
     drafts from, not only in documentation."""
     _insert(con, "p00001", "rec", 100.0, 5.0, 3)
@@ -171,15 +171,20 @@ def test_every_row_declares_that_milestone_bonuses_are_excluded(cfg, con, r, tmp
 
     assert body, "no rows written -- the declaration cannot be checked"
     for row in body:
-        # Not merely present: it must affirmatively declare the exclusion on
-        # every row. A blank here would read as "bonuses ARE modeled". The
-        # value is self-describing text rather than a bare "TRUE" because a
-        # bare boolean under this header is genuinely ambiguous to someone
-        # scanning a spreadsheet -- true that they are excluded, or true that
-        # they are included?
+        # Not merely present: it must affirmatively declare the PROVENANCE on
+        # every row. A blank here would read as "bonuses are excluded". The
+        # value is self-describing text rather than a bare boolean because a
+        # bare TRUE/FALSE under a header named `..._excluded` is genuinely
+        # ambiguous to someone scanning a spreadsheet -- true that they are
+        # excluded, or true that they are included?
+        #
+        # Phase 2 MODELS these bonuses (board.build folds milestone_points into
+        # points), so the declaration now says FALSE-they-are-included, or n/a
+        # for a player carrying no priced row. It must never read "not
+        # modeled": that is Phase 1's claim, and acting on it double-counts.
         value = row[decl_i].strip()
-        assert value.lower().startswith("true"), row
-        assert "not modeled" in value.lower(), row
+        assert "not modeled" not in value.lower(), row
+        assert value.lower().startswith(("false", "n/a")), row
 
     # The DST points-allowed omission must be declared too: no source projects
     # def_pa, and this league scores that tier 10/7/3/1/0/-1/-3, so every DST
@@ -342,6 +347,8 @@ def _insert_value(
     adjusted_vor: float | None,
     points: float = 0.0,
     dispersion: float | None = None,
+    milestone_points: float = 0.0,
+    ret_yds_points: float = 0.0,
 ) -> None:
     """Insert one `player_value` row for the export to read back.
 
@@ -352,10 +359,10 @@ def _insert_value(
         "INSERT INTO player_value (player_uid, season, as_of, baseline_strategy,"
         " points, milestone_points, ret_yds_points, vor, dispersion,"
         " adjusted_vor, tier, uncertainty, source_count)"
-        " VALUES (?, ?, ?, ?, ?, 0.0, 0.0, ?, ?, ?, ?, ?, 3)",
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 3)",
         [
-            player_uid, SEASON, AS_OF, strategy, points, vor, dispersion,
-            adjusted_vor, tier, uncertainty,
+            player_uid, SEASON, AS_OF, strategy, points, milestone_points,
+            ret_yds_points, vor, dispersion, adjusted_vor, tier, uncertainty,
         ],
     )
 
@@ -661,12 +668,15 @@ def test_the_rank_column_orders_by_vor_not_points(cfg, con, r, tmp_path):
         ],
     )
     # VOR ordering is the REVERSE of the points ordering.
+    # `points` must be set on the priced row: the export reports the
+    # VALUATION's points, so a fixture leaving it at 0.0 would print 0.00 for
+    # everyone and the discriminating check below could not fire.
     _insert_value(con, "p00001", strategy="adp_cutoff", vor=10.0, tier=3,
-                  uncertainty=0.5, adjusted_vor=10.0)
+                  uncertainty=0.5, adjusted_vor=10.0, points=400.0)
     _insert_value(con, "p00002", strategy="adp_cutoff", vor=300.0, tier=1,
-                  uncertainty=0.5, adjusted_vor=300.0)
+                  uncertainty=0.5, adjusted_vor=300.0, points=350.0)
     _insert_value(con, "p00003", strategy="adp_cutoff", vor=250.0, tier=1,
-                  uncertainty=0.5, adjusted_vor=250.0)
+                  uncertainty=0.5, adjusted_vor=250.0, points=340.0)
 
     out = tmp_path / "board.csv"
     export.write_cheat_sheet(
@@ -692,3 +702,111 @@ def test_the_rank_column_orders_by_vor_not_points(cfg, con, r, tmp_path):
         "fixture is vacuous -- points and VOR agree, so this test could not"
         " tell the two orderings apart"
     )
+
+
+def test_points_column_reconciles_with_the_vor_beside_it(cfg, con, r, tmp_path):
+    """THE ARTIFACT MUST NOT REFUTE ITSELF.
+
+    `board.build` computes points = base + milestone_points + ret_yds_points
+    and derives `vor`, `tier` and the RANKING from that total. The export used
+    to re-read `points` from `engine.score_board` -- the BASE-ONLY figure --
+    while reading `vor` from `player_value`, so the two columns on one row came
+    from different quantities. Measured on the shipped board.csv: 174 of 180
+    rows disagreed, worst by 100.16 points, and the WR "implied baseline"
+    (points - vor, which must be ONE constant per position) took 72 distinct
+    values.
+
+    That is worse than a wrong rank. A drafter who sanity-checks "why is a
+    73-point WR ranked above players with 150?" concludes the ranking is broken
+    when it is the printed `points` that is wrong -- and the players affected
+    are exactly the return specialists, whose entire case for being drafted is
+    the contribution that went missing.
+
+    The invariant is checkable on the artifact itself: within a position,
+    points - vor is the replacement level and must not vary.
+    """
+    _insert(con, "p00001", "rec", 100.0, 5.0, 3)
+    _insert(con, "p00002", "rec", 40.0, 5.0, 3)
+    _seed_registry(
+        cfg,
+        [
+            RegistryEntry("p00001", "PLAYER", "Star WR", position="WR", team_abbr="LAR"),
+            RegistryEntry("p00002", "PLAYER", "Return WR", position="WR", team_abbr="DAL"),
+        ],
+    )
+    # Both sit on a WR replacement level of 30.0. The second player's value is
+    # almost entirely return yardage -- base 40.0, total 140.0 -- which is the
+    # real shape of the bug.
+    _insert_value(
+        con, "p00001", strategy="adp_cutoff", vor=70.0, tier=1,
+        uncertainty=0.2, adjusted_vor=70.0, points=100.0,
+    )
+    _insert_value(
+        con, "p00002", strategy="adp_cutoff", vor=110.0, tier=1,
+        uncertainty=0.2, adjusted_vor=110.0, points=140.0,
+        ret_yds_points=100.0,
+    )
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg, strategy="adp_cutoff"
+    )
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    uid_i, pts_i, vor_i = (
+        header.index("player_uid"), header.index("points"), header.index("vor")
+    )
+    by_uid = {row[uid_i]: row for row in body}
+
+    # The exported points must be the TOTAL the valuation used, not the base.
+    assert float(by_uid["p00002"][pts_i]) == pytest.approx(140.0)
+    assert float(by_uid["p00001"][pts_i]) == pytest.approx(100.0)
+
+    # And the artifact reconciles: one implied baseline for the position.
+    implied = {
+        uid: float(row[pts_i]) - float(row[vor_i]) for uid, row in by_uid.items()
+    }
+    assert implied["p00001"] == pytest.approx(implied["p00002"]), (
+        f"points - vor must be one constant per position, got {implied}"
+    )
+
+
+def test_milestone_declaration_tells_the_truth_now_that_they_are_modeled(
+    cfg, con, r, tmp_path
+):
+    """Phase 2 BUILT the milestone model; the declaration still said it had not.
+
+    `board.build` calls `milestone.apply` and folds the result into `points`
+    -- measured, 268 of 703 players on the live board carry a non-zero
+    `milestone_points`, up to 24.05. The export nonetheless emitted
+    "TRUE: per-game yardage milestone bonuses not modeled" on every row, which
+    is Phase 1's declaration left behind.
+
+    A drafter reading it hand-adjusts RB/WR upward for bonuses ALREADY in the
+    number, double-counting exactly the players the declaration names. A false
+    declaration is worse than none: it is acted upon.
+    """
+    _insert(con, "p00001", "rush_yds", 1200.0, 50.0, 3)
+    _seed_registry(
+        cfg,
+        [RegistryEntry("p00001", "PLAYER", "Volume RB", position="RB", team_abbr="DET")],
+    )
+    _insert_value(
+        con, "p00001", strategy="adp_cutoff", vor=90.0, tier=1,
+        uncertainty=0.2, adjusted_vor=90.0, points=140.0,
+        milestone_points=20.0,
+    )
+
+    out = tmp_path / "board.csv"
+    export.write_cheat_sheet(
+        con, r, out, season=SEASON, as_of=AS_OF, cfg=cfg, strategy="adp_cutoff"
+    )
+    rows = _read(out)
+    header, body = rows[0], rows[1:]
+    decl = body[0][header.index("milestone_bonuses_excluded")]
+
+    assert "not modeled" not in decl.lower(), (
+        f"milestone bonuses ARE modeled in Phase 2; declaration still reads {decl!r}"
+    )
+    # It must say they are INCLUDED, and name the amount on this row.
+    assert "20.00" in decl, f"declaration should carry the row's bonus, got {decl!r}"

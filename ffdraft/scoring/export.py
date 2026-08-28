@@ -214,7 +214,21 @@ COLUMNS: tuple[str, ...] = (
 
 #: Constant text of the three per-row declarations. Wording lives here rather
 #: than inline so the artifact cannot say two different things on two rows.
-_MILESTONE_DECLARATION = "TRUE: per-game yardage milestone bonuses not modeled"
+#: Phase 2 MODELS the per-game milestone bonuses Phase 1 could not, so this
+#: declaration flipped from an OMISSION to a PROVENANCE. It must never again
+#: read "not modeled": `board.build` folds `milestone_points` into `points`,
+#: and 268 of the live board's 703 players carry a non-zero bonus (up to
+#: 24.05). A drafter reading the old text would hand-adjust RB/WR upward for
+#: value ALREADY in the number, double-counting exactly the players the old
+#: declaration named. A false declaration is worse than none: it gets acted on.
+_MILESTONE_INCLUDED = (
+    "FALSE: per-game yardage milestone bonuses ARE modeled and included in"
+    " points ({bonus:.2f} for this player, ESTIMATED from season totals)"
+)
+_MILESTONE_UNPRICED = (
+    "n/a: this player carries no priced row under this strategy, so no"
+    " milestone bonus was estimated"
+)
 _DST_PA_DECLARATION = "TRUE: def_pa unprojected, DSTs underrated"
 _DST_PA_NOT_APPLICABLE = "n/a (not a DST)"
 _FG_UNDER_40_DECLARATION = (
@@ -340,7 +354,8 @@ def write_cheat_sheet(
     # first -- a board silently mixing strategies under one label.
     value_rows = con.execute(
         """
-        SELECT player_uid, vor, adjusted_vor, tier, uncertainty
+        SELECT player_uid, vor, adjusted_vor, tier, uncertainty,
+               points, milestone_points
         FROM player_value
         WHERE season = ? AND as_of = ? AND baseline_strategy = ?
         """,
@@ -432,9 +447,14 @@ def write_cheat_sheet(
             stddev_points = _points_stddev(stats_by_uid.get(uid, []), r)
             is_dst = entry.kind == "DST"
             is_k = entry.position == "K"
-            vor, adjusted_vor, tier, uncertainty = values_by_uid.get(
-                uid, (None, None, None, None)
-            )
+            (
+                vor,
+                adjusted_vor,
+                tier,
+                uncertainty,
+                valuation_points,
+                milestone_points,
+            ) = values_by_uid.get(uid, (None,) * 6)
             writer.writerow(
                 [
                     rank,
@@ -442,7 +462,17 @@ def write_cheat_sheet(
                     entry.display_name,
                     entry.position or "",
                     entry.team_abbr or "",
-                    f"{rec['points']:.2f}",
+                    # THE VALUATION'S points, not `score_board`'s base-only
+                    # figure. `board.build` computes
+                    # points = base + milestone_points + ret_yds_points and
+                    # derives `vor`, `tier` and the RANKING from that total, so
+                    # printing the base here made every row refute itself:
+                    # measured on the shipped board, 174 of 180 rows disagreed
+                    # and the WR implied baseline (points - vor, necessarily
+                    # ONE constant per position) took 72 distinct values. Falls
+                    # back to the base only for a player with no priced row,
+                    # who has no `vor` to reconcile against anyway.
+                    f"{(valuation_points if valuation_points is not None else rec['points']):.2f}",
                     # All four blank, never 0.0, when the player carries no
                     # priced row for this strategy -- null is not zero, and a
                     # 0.0 vor claims "exactly replacement level".
@@ -457,7 +487,11 @@ def write_cheat_sheet(
                     "" if stddev_points is None else f"{stddev_points:.2f}",
                     source_counts.get(uid, ""),
                     rec["stat_source_count"],
-                    _MILESTONE_DECLARATION,
+                    (
+                        _MILESTONE_UNPRICED
+                        if milestone_points is None
+                        else _MILESTONE_INCLUDED.format(bonus=milestone_points)
+                    ),
                     _DST_PA_DECLARATION if is_dst else _DST_PA_NOT_APPLICABLE,
                     _FG_UNDER_40_DECLARATION if is_k else _FG_UNDER_40_NOT_APPLICABLE,
                     _RET_YDS_MODELED_DECLARATION,

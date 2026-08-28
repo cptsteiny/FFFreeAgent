@@ -475,3 +475,51 @@ so no consumer can read a raw `DEF` — closing the class rather than the instan
 
 ---
 
+### 9.9 FIXED — the artifact refuted itself, and lied about milestone bonuses
+
+Both found by the final whole-branch review, 2026-08-27, and fixed together
+because they interact.
+
+**9.9a — `points` was not the `points` its own `vor` came from.**
+`board.build` computes `points = base + milestone_points + ret_yds_points` and
+derives `vor`, `tier` and the ranking from that total, but
+`write_cheat_sheet` re-read `points` from `engine.score_board` — the base-only
+figure — while reading `vor` from `player_value`. The two columns on every row
+came from different quantities.
+
+Measured on the shipped board: **174 of 180 rows disagreed**, worst by 100.16
+points (Chimere Dike, WR: printed 73.19, actual 173.35). The invariant is
+checkable on the artifact itself — within a position, `points − vor` is the
+replacement level and must be constant — and the WR column took **72 distinct
+values**. Return specialists were worst hit, since return yardage was the
+dominant missing term: exactly the players whose case for being drafted is the
+contribution that had gone missing.
+
+This is worse than a wrong rank. The ordering was right; the printed `points`
+refuted it, inviting a drafter to "correct" a board that was already correct.
+Fixed by exporting the valuation's `points`. After: the implied baseline varies
+by **0.01** within each position, which is CSV rounding (both columns print to
+2dp), down from a 95-point spread.
+
+**9.9b — the milestone declaration was Phase 1's, left behind.**
+Emitted unconditionally as `"TRUE: per-game yardage milestone bonuses not
+modeled"`. Phase 2 **built** that model: `board.build` folds `milestone_points`
+into `points`, and **268 of 703** live players carry a non-zero bonus (up to
+24.05). A drafter reading it would hand-adjust RB/WR upward for value already
+in the number — double-counting exactly the players the declaration named. A
+false declaration is worse than none, because it gets acted on.
+
+The declaration flipped from an OMISSION to a PROVENANCE and now names the
+row's own bonus: `"FALSE: per-game yardage milestone bonuses ARE modeled and
+included in points (20.01 for this player, ESTIMATED from season totals)"`, or
+`n/a` for a player with no priced row. The neighbouring `ret_yds_modeled`
+declaration had been correctly updated for Phase 2 while this one was not, so
+the two contradicted each other about the same board.
+
+Both are mutation-tested: reverting either change fails its own test and
+nothing else. Two existing tests were also corrected — one asserted the stale
+"not modeled" wording, and the ordering test's fixture left `points` at 0.0 on
+its priced rows, which the first fix made newly load-bearing.
+
+---
+
