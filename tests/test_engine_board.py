@@ -686,3 +686,55 @@ def test_tiers_are_contiguous_in_vor_order_within_each_position(cfg, con, r):
             f"tiers are not contiguous in VOR order for {position}:"
             f" {tiers_in_vor_order}"
         )
+
+
+def test_adp_snapshot_path_resolves_against_cfg_root_not_the_process_cwd(
+    cfg, con, r, tmp_path, monkeypatch
+):
+    """`adp_cutoff` -- the SHIPPED DEFAULT strategy -- must not depend on CWD.
+
+    `snapshot_log.path` is stored relative to the repo root
+    (`snapshot.write_snapshot` writes `rel.as_posix()`), so reading it as a
+    bare relative path only works while the process CWD happens to equal
+    `cfg.root`. It does in production, which is why this survived; run the CLI
+    from any other directory, or hand it an isolated Config, and the default
+    strategy raised FileNotFoundError.
+
+    The test CHANGES DIRECTORY, because that is the entire condition the bug
+    depended on -- a fixture that stayed in the root could not express it.
+    """
+    import os
+
+    from ffdraft import pipeline
+    from ffdraft.data import snapshot
+    from ffdraft.engine import board as board_mod
+
+    adp = pl.DataFrame(
+        {
+            "fantasypros_id": ["1", "2"],
+            "merge_name": ["aaa", "bbb"],
+            "adp": [1.0, 2.0],
+        }
+    )
+    snapshot.write_snapshot(
+        cfg, con, "fantasypros", pipeline.backtest_adp_entity(2024), adp,
+        retention_class="reference",
+        now=datetime(2026, 8, 25, 6, 0, 0, tzinfo=timezone.utc),
+    )
+    con.execute(
+        "INSERT INTO player_xref (source, source_player_id, player_uid,"
+        " confidence, method, first_seen_at, last_seen_at)"
+        " VALUES ('fantasypros', '1', 'p00001', 1.0, 'exact', now(), now()),"
+        "        ('fantasypros', '2', 'p00002', 1.0, 'exact', now(), now())"
+    )
+
+    # Somewhere that is definitively NOT cfg.root.
+    elsewhere = tmp_path / "somewhere_else"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    assert os.getcwd() != str(cfg.root)
+
+    frame = board_mod._adp_frame(cfg, con, 2024)
+
+    assert frame.height == 2
+    assert set(frame["player_uid"]) == {"p00001", "p00002"}

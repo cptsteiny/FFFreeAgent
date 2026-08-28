@@ -523,3 +523,28 @@ its priced rows, which the first fix made newly load-bearing.
 
 ---
 
+### 9.10 FIXED — `board._adp_frame` resolved the snapshot path against the CWD
+
+**Found by the final whole-branch review, 2026-08-27; previously deferred.**
+`snapshot_log.path` is stored relative to the repo root
+(`snapshot.write_snapshot` writes `rel.as_posix()`), and the canonical read is
+`Path(cfg.root) / path` (`pipeline._read_seed_frame`). `board._adp_frame` used
+a bare f-string, so it resolved against the **process CWD** and worked only
+while that happened to equal `cfg.root`.
+
+The reachable path is `adp_cutoff` — the **shipped default strategy**.
+Reproduced by running from a non-root directory: `FileNotFoundError:
+data/snapshots/fantasypros/adp/…/data.parquet`.
+
+`runner.adp_for_season` already documented this defect and reimplemented the
+read correctly, explicitly declining to fix `board.py` as out of task scope.
+That was the right per-task call; at phase close the deferral is resolved
+rather than carried.
+
+The regression test **changes directory**, because that is the entire condition
+the bug depended on — a fixture staying in the root could not express it, which
+is why the existing board tests never caught it. Mutation-tested: reverting to
+the f-string fails that test and nothing else.
+
+---
+

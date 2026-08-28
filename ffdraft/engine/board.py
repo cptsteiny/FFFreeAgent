@@ -84,6 +84,7 @@ from datetime import datetime
 
 import duckdb
 import polars as pl
+from pathlib import Path
 
 from ffdraft.config import Config, load_config
 from ffdraft.engine import (
@@ -461,7 +462,15 @@ def _adp_frame(cfg: Config, con: duckdb.DuckDBPyConnection, season: int) -> pl.D
             f"for a historical one."
         )
 
-    adp = pl.read_parquet(f"{path}/data.parquet")
+    # ROOT-RELATIVE, RESOLVED AGAINST cfg.root -- not against the process CWD.
+    # `snapshot_log.path` is stored relative to the repo root
+    # (`snapshot.write_snapshot` writes `rel.as_posix()`), so an f-string here
+    # only worked because the CWD happened to equal `cfg.root`. Run the CLI
+    # from any other directory -- or hand this an isolated test Config -- and
+    # `adp_cutoff`, the SHIPPED DEFAULT strategy, raised FileNotFoundError.
+    # Reproduced from a non-root CWD before this was fixed. `pipeline`'s own
+    # `_read_seed_frame` is the canonical form of this read.
+    adp = pl.read_parquet(Path(cfg.root) / path / "data.parquet")
 
     xref = dict(
         con.execute(
