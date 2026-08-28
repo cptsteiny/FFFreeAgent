@@ -899,3 +899,38 @@ def test_each_swept_strategy_prices_off_its_own_board(cfg, con, r):
         "precondition failed: the two swept strategies priced identically, so"
         " this test cannot distinguish one board from two"
     )
+
+
+def test_adp_noise_sd_is_a_measured_value_not_a_placeholder():
+    """Spec 5.8 requires this be FIT from how far real drafts deviate from
+    ADP. It shipped through Phase 2 as an unfit placeholder (DEFERRED 10.2)
+    because no ingested source carried a dispersion. FFCalculator does.
+
+    Pins the VALUE so a future edit is deliberate, and pins that the constant
+    is documented -- an undocumented magic number here is indistinguishable
+    from the placeholder it replaced.
+    """
+    import inspect
+
+    from ffdraft.backtest import runner
+
+    assert runner.ADP_NOISE_SD > 0
+    # The VALUE, pinned. The provenance grep below is satisfied by a comment
+    # alone, so on its own it would still pass if a future edit reverted the
+    # constant to the 6.0 placeholder and left the measurement text in place
+    # (verified by mutation: that mutant survived the grep). This assertion
+    # is what actually kills it. 12.2 = the median `adp_stdev` over the
+    # drafted pool (adp <= 180, n=259) of the newest `adp_ffcalculator`
+    # snapshot; see the constant's comment for the full query.
+    assert runner.ADP_NOISE_SD == 12.2, (
+        "ADP_NOISE_SD is a MEASURED value (median adp_stdev over the drafted"
+        " pool). Changing it must be a deliberate re-measurement, not a"
+        " revert to the 6.0 placeholder -- update this test with the new"
+        " measurement and re-run the backtest sweep, because the shipped"
+        " baseline winner was chosen under a specific noise scale."
+    )
+    src = inspect.getsource(runner)
+    marker = src[: src.index("ADP_NOISE_SD")]
+    assert "measured" in marker.lower() or "ffcalculator" in marker.lower(), (
+        "ADP_NOISE_SD must carry its provenance in a comment above it"
+    )

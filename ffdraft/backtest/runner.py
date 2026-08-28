@@ -96,7 +96,36 @@ from ffdraft.scoring.rules import ScoringRules
 #: every call site. It is a property of the simulated room, not of any
 #: strategy under test, so it is held fixed across the whole sweep -- varying
 #: it per cell would confound the comparison the sweep exists to make.
-ADP_NOISE_SD: float = 6.0
+#:
+#: MEASURED, not assumed (2026-08-28, Task 3; spec 5.8 required this be fit
+#: from how far real drafts deviate from ADP, and until FFCalculator was
+#: ingested no source carried a dispersion -- it shipped through Phase 2 as
+#: the unfit placeholder 6.0, DEFERRED 10.2). Source: the newest
+#: `adp_ffcalculator` snapshot's `adp_stdev` column, which is the standard
+#: deviation of a player's pick position across the real drafts FFCalculator
+#: aggregates. Query:
+#:
+#:   SELECT path FROM snapshot_log WHERE entity='adp_ffcalculator'
+#:     ORDER BY pulled_at DESC LIMIT 1
+#:   -- then, over that snapshot's data.parquet, rows with adp_stdev NOT NULL:
+#:   n=265, mean 13.20, median 12.40, p25 7.40, p75 18.10
+#:   -- restricted to the drafted pool (adp <= 180): n=259, mean 13.08,
+#:      MEDIAN 12.20  <- this value
+#:
+#: The median over the drafted pool is the estimator: the simulator only ever
+#: consumes players inside that pool, and the mean is dragged upward by
+#: late-round players with enormous variance who are never taken.
+#:
+#: CAVEAT -- THIS QUANTITY IS NOT CONSTANT. The dispersion is strongly
+#: heteroscedastic, rising 7.5x across the draft (median adp_stdev by ADP
+#: band): 0-24 -> 2.25 (n=24); 24-60 -> 4.90 (n=36); 60-120 -> 9.70 (n=64);
+#: 120-180 -> 16.80 (n=135). 12.2 is a POOLED median over that distribution,
+#: so it UNDERSTATES how tightly real rooms agree in the early rounds and
+#: OVERSTATES their agreement late. `draft_sim` applies one scalar to every
+#: player (`adp + N(0, adp_noise_sd)`), so a single number is all the current
+#: model can accept; a pick-dependent noise model -- sd as a function of ADP
+#: rather than a constant -- is the natural successor.
+ADP_NOISE_SD: float = 12.2
 
 #: Columns of `backtest_results`, declared once so the frame and the INSERT
 #: cannot drift apart.
