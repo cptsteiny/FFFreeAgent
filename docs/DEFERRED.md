@@ -593,3 +593,106 @@ this becomes a shipped feature it needs a home in `analysis.py` with tests** —
 flagged the gap and it is real, just not draft-blocking.
 
 ---
+
+## 11. Phase 3a outcome — live-data invariants (Task 10, 2026-08-28)
+
+The **§7.1 phase-exit gate** for Stage 3a. Tasks 4–9 built the draft tool; this section is
+the evidence that it works on the REAL board rather than on fixtures. It exists because
+**thirteen significant defects across three phases all passed a green test suite** — not one
+was caught by a test; each needed real data or an independent probe.
+
+Board under test: `season=2026`, `as_of=2026-08-23 08:36:12.821222`, **703 players**,
+`baseline_strategy=adp_cutoff`, loaded exactly the way `ffdraft draft start` loads it
+(**SEASON DESC, then as_of DESC** — a global `ORDER BY as_of DESC` picks the 2025 backtest
+board, a defect that has already shipped once here). League: 12 teams, 15 rounds,
+QB1/RB1/WR2/TE1/FLEX2/K1/DST1. No network calls.
+
+**Where the numbers come from.** The invariant LOGIC lives in `tests/test_live_invariants.py`
+as pure functions and is exercised there against FIXTURES. The REAL-DATA run is an
+**operator probe** (a scratchpad script) that imports those same functions — one definition,
+two callers. A test that opened `data/ffdraft.duckdb` would fail on a fresh clone (the DB is
+gitignored; Parquet snapshots are truth) and would drift red every time the board is rebuilt.
+
+### 11.1 The six invariants — all PASS
+
+| # | Invariant | Measured on the real board | Verdict |
+|---|---|---|---|
+| 1 | Every board player has an ADP or is explicitly flagged | **6 of the top 180 by VOR** have a null `adp` (3.3%); **441 of 703** board-wide (62.7%). **0** null-adp rows unflagged. | **PASS** |
+| 2 | Survival monotonic in pick number | 20 randomly sampled real players × picks 1–180 = **3600 steps compared, 0 rising**, worst rise `0.0` | **PASS** |
+| 3 | Survival in [0,1] at every one of my picks | **10545 values** (703 × 15 picks, seat 3 = 3,22,27,…,171): **0** out of range or non-finite; min `0.0`, max `1.0` | **PASS** |
+| 4 | `survival_estimated` true on exactly the unmeasured rows | **0 disagreements** at each of picks 1/25/60/120/180; **441 flagged** of 703 at every pick | **PASS** |
+| 5 | No recommendation is ever an already-drafted player | **180-pick** simulated draft, top-10 re-ranked at each = **1800 recommendations, 0 drafted players** | **PASS** |
+| 6 | The recommendation set changes when the roster changes | Take Josh Allen (QB): Lamar Jackson's VONA falls **55.8628 → 14.7423 = −41.1205 (−73.61%)**; multiplier **1.0 → 0.25**; **every QB demoted 35–40 ranks** | **PASS** |
+
+**Invariant 1 is the honest answer, not a clean one.** 441 of 703 board players carry no
+FFCalculator ADP at all, and that is **BY DESIGN** (Task 7): a player the market never ranked
+is not in an ADP-driven opponent's queue, so he gets `adp = NULL` → `survival = 0.0` and
+`survival_estimated = True` — a different claim from "certainly gone", which is exactly what
+the flag records. Null is never zero here. What matters for drafting is the **top 180** (the
+pool a human actually picks from), and there the count is **6**, all in the tail of that
+range: Kenneth Gainwell (RB, vor 140.19), KaVontae Turpin (WR, 54.27), Samaje Perine (RB,
+50.64), AJ Dillon (RB, 48.69), Marvin Mims (WR, 19.21), LeQuint Allen (RB, 17.44). Four RB,
+two WR — **no systematic per-position join failure**. Gainwell is the one worth knowing about:
+he is a genuine miss (a known `(merge_name, position)` non-match, see `_ffcalculator_adp`) at
+a VOR that puts him in real draft range.
+
+**Invariant 6 is the one that discriminates.** A recommender that ignored roster state
+entirely would pass 1–5 without a scratch. The measured fall is **−41.12 VONA (−73.61%)** on
+the top remaining QB. The ratio is **0.2639**, not exactly `BENCH_VALUE/DEDICATED_VALUE = 0.25`,
+and the gap is **real rather than noise**: drafting Josh Allen also removes him from the
+leave-one-out pool, so the bar `E[next available QB]` moves **25.7640 → 22.6577**. Both
+effects are correct and the multiplier step is exactly 1.0 → 0.25. The overall top-10 does
+**not** change — it is all RB/WR, which a QB pick does not touch — so the discriminating
+evidence is the QB block moving down the ranking together (Lamar 57→97, Maye 63→101, Hurts
+65→103, Daniels 66→104, Burrow 81→116).
+
+### 11.2 Mutation matrix — 5 of 5 guards are load-bearing
+
+Each guard was broken, a NAMED test confirmed dead, the file restored, and `git diff` proved
+clean. **No guard survived its mutation**, i.e. there is no decorative check among them.
+
+| # | Guard mutated | Named test that died |
+|---|---|---|
+| M1 | `survival`'s null-dispersion raise → substitute `0.0` | `test_an_unknown_dispersion_is_not_treated_as_certainty`, `test_a_non_finite_input_is_rejected_rather_than_silently_ranked` |
+| M2 | `recommend`'s already-drafted filter removed | `test_already_drafted_players_are_never_recommended`, `test_a_drafted_player_does_not_prop_up_the_expectation`, `test_a_fully_drafted_board_also_fails_closed`, `test_no_drafted_player_is_ever_recommended_over_a_long_draft` (+2) |
+| M3 | `state`'s ambiguity raise → guess the first match | `test_an_ambiguous_name_refuses_rather_than_guessing`, `test_an_ambiguous_name_is_not_recorded_as_a_pick`, `test_draft_start_reprompts_on_an_ambiguous_name_without_marking_anyone` |
+| M4 | `roster`'s flex handling → flex-eligible overflow falls to bench | `test_flex_keeps_rb_wr_te_valuable_after_their_dedicated_slots_fill`, `test_the_third_wr_is_a_flex_starter_and_the_fifth_is_not`, `test_a_flex_eligible_position_steps_down_to_flex_not_bench` |
+| M5 | `DraftState.pick_number` snake: `rnd % 2 == 1` → `True` | `test_draft_state_knows_whose_pick_it_is_in_a_snake`, `test_my_picks_follow_the_snake_past_round_one` (+3) |
+
+**M5's blind spot is now pinned by a test.** Under the straight-order mutant every **odd**
+round agrees with the snake, and so does seat 1 in round 1 — the mutation is only visible from
+an **even** round (seat 3 round 2: snake 22, straight order 15). A seat-1 or round-1-only
+fixture **cannot** see it. `test_the_snake_mutant_is_only_visible_past_round_one` documents
+that blind spot so a future fixture is not innocently narrowed back into it.
+
+### 11.3 Artifact self-consistency (§7.1 requirement 4)
+
+**Check:** `vor - vona/multiplier` must equal `E[next available at that position]` for every
+recommendation row — the same arithmetic reconciliation that caught the Phase 2 cheat-sheet
+defect where `points` disagreed with `vor` on 174 of 180 rows.
+
+`types.Recommendation` carries **no multiplier field** (its fields are exactly `player_uid,
+display_name, position, vor, vona, survival_next, tier, reason`) and **must not grow one** —
+other tasks depend on its shape. The multiplier is therefore **recomputed from roster state**
+via `roster.marginal_multiplier`, and `E` is rebuilt **independently** from the board's
+survival-weighted leave-one-out mean rather than by calling `recommend._expected_without`, so
+the check can catch the arithmetic drifting instead of confirming a function equals itself.
+
+Run over two roster states on the real board — **1405 rows total** (703 empty-roster + 702
+after one QB) — **max discrepancy 2.842e-14**, i.e. float noise. **PASS.**
+
+### 11.4 Verdict — the tool is draft-ready
+
+All six invariants pass on the real 2026 board, all five guards are load-bearing, and the
+recommendation arithmetic reconciles to 2.8e-14 over 1405 rows. Full suite: **790 passed**,
+1 expected warning (the pre-existing blank-sidecar `UserWarning` in `tests/test_registry.py`).
+
+**Known limitations carried into the draft, none blocking:**
+
+1. **6 of the top 180 have no ADP** and therefore `survival = 0.0` (flagged). The engine treats
+   them as "not in an ADP opponent's queue", so they will never look urgent. **Kenneth Gainwell
+   at vor 140.19 is the one to watch** — if he is on the clock in real draft range, his survival
+   number carries no market information and the operator should judge him by VOR alone.
+2. **`ADP_NOISE_SD = 6.0` is still an unfit placeholder** (§10.2). Unchanged by this task.
+3. The three multipliers (1.0 / 0.85 / 0.25) remain **judgment, not measurement** — named
+   constants precisely so that stays visible, and the natural target for a Phase 5 Monte Carlo.
