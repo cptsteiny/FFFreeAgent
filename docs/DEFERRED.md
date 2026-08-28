@@ -413,3 +413,65 @@ that key cannot change any comparison today. **If lambda is ever enabled, the
 otherwise an unmeasured player could outrank an equally-valued measured one,
 which is precisely what `_rank`'s ruling forbids. Recorded in the sort's own
 comment as well as here.
+### 9.8 FIXED — `types.starter_slots` never normalized the roster key (DEF/DST, 4th instance)
+
+**Found by the final whole-branch review, 2026-08-27.** `league.toml` names the
+defense slot `DEF`; the canonical code is `DST`. `draft_sim._open_slots` and
+`roster_score._starting_slots` both normalize the roster keys and both document
+why. `types.starter_slots` did not, so it emitted `{'QB':12, …, 'DEF':12}` with
+no `DST` key at all.
+
+`baseline.compute` looks the count up as `slots.get("DST", 0)` → **0**, and
+`_nth_best(points, "DST", 0)` then returns the **best** defense as replacement
+level instead of the 12th.
+
+**Measured on the real 2026 board before the fix:**
+
+| strategy | best DST `vor` | DSTs below replacement |
+|---|---|---|
+| `worst_starter` | **0.00** (its own baseline) | 31 of 32 |
+| `man_games` | **0.00** | 31 of 32 |
+| `adp_cutoff` | 26.33 | 19 of 32 |
+
+`man_games` was *bit-identical* to `worst_starter` for DST, because its 1.15
+inflation multiplied a zero index (`ceil(0 × 1.15) == 0`) — an independent
+signature of the same root cause. `adp_cutoff` was spared because it returns
+early at `baseline.py:117` on a path that never consults these slots, which is
+why the live artifact and Task 16's "703 of 703 carry a non-null `vor`"
+invariant both still passed.
+
+**Why no test caught it:** the only test touching `starter_slots` asserted
+`sum(slots.values())`, and a wrong *key* leaves the sum unchanged.
+
+**Fix:** normalize the keys, exactly as the two sibling modules do, with
+`FLEX`/`BN` passed through via the new `types.NON_POSITION_SLOTS` — named so the
+distinction has one home rather than a fourth ad-hoc spelling. After the fix
+`worst_starter`'s best DST prices at 26.33 with 19 of 32 below replacement, and
+`man_games` diverges from `worst_starter` (30.77) as it always should have.
+Mutation-tested: reverting the normalization fails the new test and nothing else.
+
+**Consequence for the phase's headline decision — it STRENGTHENED it.** Two of
+the three backtest arms had been measured with all 32 defenses mispriced, so the
+sweep was re-run (`d98b9cc52516`). The bug had been *flattering the losers*:
+
+| strategy at λ=0 | before | after |
+|---|---|---|
+| `adp_cutoff` | 2013.55 | **2013.55** (unchanged, as predicted) |
+| `man_games` | 1909.45 | 1834.11 |
+| `worst_starter` | 1806.26 | 1747.94 |
+
+The margin widened from +104.10 to **+179.44** (0.77× the winner's spread, from
+0.44×), `adp_cutoff` went from 2 of 4 seasons to **3 of 4**, and from 11 of 12
+draft slots to **12 of 12**. λ's verdict also sharpened from `inapplicable` to
+**`rejected`**. No decision reversed.
+
+**Class, not instance.** This is the *fourth* time a roster/position key crossed
+a module boundary unnormalized (after the `BN` bench-slot seam, the DEF/DST
+draft seam, and the DEF/DST scoring seam). The reviewer's recommendation stands
+and is carried to Phase 3: normalize `r.roster` **once**, inside `ScoringRules`,
+so no consumer can read a raw `DEF` — closing the class rather than the instance.
+`scoring/rules.py` was frozen for Phase 2, which is why the fix landed in
+`starter_slots` instead.
+
+---
+

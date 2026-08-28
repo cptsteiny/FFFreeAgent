@@ -101,13 +101,14 @@ def_xp_ret = 2.0
 milestone_bonuses = true
 
 # ---------------------------------------------------------------------------
-# VALIDATED VALUATION DEFAULTS. Phase 2 Task 15, recorded 2026-08-26 from
-# backtest run_id d9df2bc58872 (rows keyed 'd9df2bc58872-s<seed>').
+# VALIDATED VALUATION DEFAULTS. Phase 2 Task 15, current numbers recorded
+# 2026-08-27 from backtest run_id d98b9cc52516 (rows keyed
+# 'd98b9cc52516-s<seed>'); see the per-decision notes below for the two earlier
+# runs it supersedes and why.
 #
-# THE SWEEP: seasons 2022/2023/2024/2025 x 12 draft slots x strategies
-# worst_starter/man_games/adp_cutoff x lambda grid
-# 0:0, -0.5:0.5, -1:1, -2:2, -0.5:0, 0:0.5, 0.5:-0.5 x seeds 1/2/3 = 3024 rows.
-# Reproduce with `ffdraft backtest report --run-id d9df2bc58872`.
+# THE GRID: seasons 2022/2023/2024/2025 x 12 draft slots x strategies
+# worst_starter/man_games/adp_cutoff x lambda points
+# 0:0, -0.5:0.5, -1:1, -2:2, -0.5:0, 0:0.5, 0.5:-0.5 x seeds 1/2/3.
 #
 # This is the FIRST point in the project at which a default legitimately
 # exists (spec 6.1). Before this run there was deliberately no default
@@ -116,20 +117,37 @@ milestone_bonuses = true
 # default to this file that the backtest did not produce.
 [valuation]
 
-# Validated by backtest run_id 70435a7a396c on 2026-08-27.
-# 4 seasons x 12 draft slots x 3 strategies x 7 lambda points x 3 seeds = 3024
-# rows. SUPERSEDES run d9df2bc58872 (2026-08-26), which ran BEFORE ESPN and
-# Sleeper projections were backfilled for 2022-2025 and therefore measured a
-# single-source world. Both runs are retained in `backtest_results`.
+# Validated by backtest run_id d98b9cc52516 on 2026-08-27, which SUPERSEDES
+# run 70435a7a396c. The earlier run was contaminated by a DEF/DST key defect in
+# `types.starter_slots` (found by the final whole-branch review): the roster key
+# was not normalized, so `slots.get("DST", 0)` returned 0 and the replacement-
+# level defense was the BEST defense rather than the 12th. It mispriced all 32
+# defenses under `worst_starter` and `man_games`; `adp_cutoff` was untouched
+# because it returns early on a different code path.
+#
+# THE CORRECTION STRENGTHENED THIS DECISION RATHER THAN OVERTURNING IT. The bug
+# had been FLATTERING the two losing strategies. At lambda=0:
+#   adp_cutoff    2013.55 -> 2013.55  (unchanged, as predicted)
+#   man_games     1909.45 -> 1834.11
+#   worst_starter 1806.26 -> 1747.94
+# The margin widened from +104.10 to +179.44, and adp_cutoff went from 2 of 4
+# seasons to 3 of 4, and from 11 of 12 draft slots to 12 of 12.
+#
+# THE SWEEP: 4 seasons x 12 draft slots x 3 strategies x 7 lambda points x 3
+# seeds = 3024 rows. Reproduce with `ffdraft backtest report --run-id
+# d98b9cc52516`. It also supersedes d9df2bc58872 (2026-08-26), which ran BEFORE
+# ESPN and Sleeper projections were backfilled for 2022-2025 and therefore
+# measured a single-source world. All three runs are retained in
+# `backtest_results` so the progression stays auditable.
 
 # --- Decision 1: the replacement-level baseline -----------------------------
 # THE HONEST COMPARISON IS AT LAMBDA=0, which isolates the strategy from the
 # risk posture (decision 2 ships lambda disabled, so lambda=0 is what runs):
 #   adp_cutoff     mean 2013.55  sd 234.45   <- also the LOWEST spread
-#   man_games      mean 1909.45  sd 404.33
-#   worst_starter  mean 1806.26  sd 441.17
+#   man_games      mean 1834.11  sd 438.95
+#   worst_starter  mean 1747.94  sd 451.44
 #
-# Margin over man_games is 104.10 points = 0.44x the winner's own spread.
+# Margin over man_games is 179.44 points = 0.77x the winner's own spread.
 # That is far stronger than the 0.076x the pre-backfill run produced, but it
 # is still NOT a decisive separation, and `runner.ADP_NOISE_SD` (6.0) remains
 # an unfit placeholder (spec 5.8's fit was never done).
@@ -137,9 +155,8 @@ milestone_bonuses = true
 # Supporting evidence, in the winner's favour:
 #   - LOWEST spread of the three (234 vs 404/441) -- it is the most consistent
 #     strategy, not merely the highest-mean one.
-#   - Best in 11 of 12 DRAFT SLOTS at lambda=0. You draft from one seat.
-#   - Wins 2 of 4 seasons (2022, 2025). The seasonal picture is still mixed:
-#     worst_starter takes 2023, man_games takes 2024.
+#   - Best in ALL 12 DRAFT SLOTS at lambda=0. You draft from one seat.
+#   - Wins 3 of 4 seasons (2022, 2024, 2025); man_games takes 2023.
 #
 # THIS CHANGED. The pre-backfill run crowned `man_games`; on three-source data
 # `adp_cutoff` wins. The earlier answer was measured on projections that had

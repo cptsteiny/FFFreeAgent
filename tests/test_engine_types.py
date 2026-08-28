@@ -61,3 +61,44 @@ def test_roster_slots_come_from_the_league_not_a_constant():
     assert slots["WR"] == 24
     assert slots["FLEX"] == 24
     assert sum(slots.values()) == 12 * 9
+
+
+def test_starter_slots_uses_the_canonical_dst_key_not_leagues_def():
+    """THE DEF/DST SEAM, FOURTH INSTANCE -- and the one that mispriced a whole
+    position.
+
+    `league.toml` names the defense slot `DEF`; `identity.normalize` maps
+    DEF/D-ST to `DST`, which is what the registry, every board, and every
+    `player_value` row carry. `draft_sim._open_slots` and
+    `roster_score._starting_slots` both normalize the roster keys and both
+    document why. `starter_slots` did not.
+
+    The consequence is not cosmetic. `baseline.compute` does
+    `slots.get("DST", 0)`, so an un-normalized dict returns 0 and
+    `_nth_best(points, "DST", 0)` takes the BEST defense as replacement level
+    instead of the 12th. Measured on the real 2026 board before the fix: under
+    `worst_starter` and `man_games` the top DST had `vor` exactly 0.00 (it was
+    its own baseline) and 31 of 32 defenses went negative. `man_games` came out
+    bit-identical to `worst_starter` for DST because `ceil(0 * 1.15) == 0` --
+    its inflation multiplied a zero index.
+
+    Asserting on the SUM cannot catch this: a wrong KEY leaves
+    `sum(slots.values())` unchanged, which is why the existing roster-shape
+    test passed throughout.
+    """
+    from ffdraft.scoring import rules
+    r = rules.load_rules("league.toml")
+    slots = types.starter_slots(r)
+
+    assert "DST" in slots, (
+        "starter_slots must emit the canonical DST code; baseline.compute"
+        f" looks up 'DST' and got keys {sorted(slots)}"
+    )
+    assert "DEF" not in slots, "the league's DEF spelling must not survive"
+    assert slots["DST"] == 12          # 1 per team x 12 teams
+
+    # The non-defense keys are untouched, and FLEX is NOT a position -- it must
+    # pass through unnormalized or flex allocation loses its slot count.
+    assert slots["FLEX"] == 24
+    assert slots["QB"] == 12
+    assert sum(slots.values()) == r.teams * sum(r.roster.values())

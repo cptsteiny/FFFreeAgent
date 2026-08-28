@@ -21,6 +21,13 @@ BASELINE_STRATEGIES: tuple[str, ...] = ("worst_starter", "man_games", "adp_cutof
 #: Positions eligible for this league's W/R/T flex slots.
 FLEX_POSITIONS: tuple[str, ...] = ("RB", "WR", "TE")
 
+#: Roster keys that are SLOTS, not positions, and so must never be passed
+#: through `normalize_position`. Named here rather than inlined because three
+#: modules make the same distinction (`starter_slots`, `draft_sim._open_slots`,
+#: `roster_score._starting_slots`) and a fourth spelling of it is how the
+#: DEF/DST seam kept recurring.
+NON_POSITION_SLOTS: frozenset[str] = frozenset({"FLEX", "BN"})
+
 #: Milestone stat groups. Passing is separate because its thresholds are
 #: 200/300/400 where rushing and receiving are 50/100/150.
 MILESTONE_GROUPS: tuple[str, ...] = ("rushing", "receiving", "passing")
@@ -48,8 +55,36 @@ def starter_slots(r: ScoringRules) -> dict[str, int]:
     Derived, never hardcoded: this league is QB1/WR2/RB1/TE1/FLEX2/K1/DEF1,
     which is ONE dedicated RB and TWO flex spots. A hardcoded conventional
     shape would misprice every RB on the board.
+
+    POSITION KEYS ARE NORMALIZED, and that is load-bearing rather than tidy.
+    `league.toml` spells the defense slot `DEF`; `identity.normalize` maps
+    DEF/D-ST to `DST`, which is what the registry, every built board and every
+    `player_value` row actually carry. `baseline.compute` looks the slot count
+    up as `slots.get("DST", 0)`, so an un-normalized dict returns **0** and
+    `_nth_best(points, "DST", 0)` then takes the BEST defense as replacement
+    level instead of the 12th.
+
+    MEASURED on the real 2026 board before this was fixed: under
+    `worst_starter` and `man_games` the top DST had `vor` exactly 0.00 -- it
+    was its own baseline -- and 31 of 32 defenses came out negative. The two
+    strategies were bit-identical for DST, because `man_games`' 1.15 inflation
+    multiplied a zero index (`ceil(0 * 1.15) == 0`). `adp_cutoff` was spared
+    only because it returns early on a different code path that never consults
+    these slots.
+
+    `FLEX` is passed through UNNORMALIZED on purpose: it is a slot, not a
+    position, and `normalize_position` has no business mapping it. Same
+    treatment as `draft_sim._open_slots` and `roster_score._starting_slots`,
+    which both normalize this dict and both document why -- this function was
+    the one consumer that did not, and it is the fourth instance of that seam.
     """
-    return {pos: count * r.teams for pos, count in r.roster.items()}
+    from ffdraft.identity.normalize import normalize_position
+
+    return {
+        (slot if slot in NON_POSITION_SLOTS else normalize_position(slot)):
+            count * r.teams
+        for slot, count in r.roster.items()
+    }
 
 
 @dataclass(frozen=True)
