@@ -163,3 +163,58 @@ class Roster:
 
     def all_uids(self) -> tuple[str, ...]:
         return tuple(u for v in self.slots.values() for u in v)
+
+
+@dataclass(frozen=True)
+class DraftState:
+    """Who has been picked, and whose turn it is.
+
+    `picked` is every drafted uid in PICK ORDER -- the ordering is what makes
+    `overall_pick` derivable rather than separately tracked state that could
+    disagree with it. `my_uids` is the subset on my roster.
+    """
+    teams: int
+    rounds: int
+    draft_slot: int
+    picked: tuple[str, ...]
+    my_uids: tuple[str, ...]
+
+    @property
+    def overall_pick(self) -> int:
+        """1-indexed overall pick currently on the clock."""
+        return len(self.picked) + 1
+
+    def pick_number(self, rnd: int) -> int:
+        """My overall pick in round `rnd`, 1-indexed, SNAKE order.
+
+        Odd rounds run 1..teams, even rounds run teams..1. Getting this wrong
+        computes survival against the wrong pick, which is the most
+        load-bearing input in the whole engine.
+        """
+        if rnd % 2 == 1:
+            seat = self.draft_slot
+        else:
+            seat = self.teams - self.draft_slot + 1
+        return (rnd - 1) * self.teams + seat
+
+    def my_next_picks(self, *, count: int = 3) -> tuple[int, ...]:
+        """My next `count` picks that have not happened yet."""
+        upcoming = [
+            self.pick_number(rnd)
+            for rnd in range(1, self.rounds + 1)
+            if self.pick_number(rnd) >= self.overall_pick
+        ]
+        return tuple(upcoming[:count])
+
+
+@dataclass(frozen=True)
+class Recommendation:
+    """One ranked suggestion, carrying the sentence that justifies it."""
+    player_uid: str
+    display_name: str
+    position: str
+    vor: float
+    vona: float
+    survival_next: float
+    tier: int | None
+    reason: str

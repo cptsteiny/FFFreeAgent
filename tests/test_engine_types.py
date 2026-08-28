@@ -102,3 +102,41 @@ def test_starter_slots_uses_the_canonical_dst_key_not_leagues_def():
     assert slots["FLEX"] == 24
     assert slots["QB"] == 12
     assert sum(slots.values()) == r.teams * sum(r.roster.values())
+
+
+def test_draft_state_knows_whose_pick_it_is_in_a_snake():
+    """Snake order is the whole reason `my_next_picks` is not arithmetic the
+    caller can do inline: in a 12-team snake from seat 3 the gaps alternate
+    (3, 22, 27, 46...), and a tool that got this wrong would compute survival
+    against the wrong pick number -- the single most load-bearing input to
+    every recommendation it makes.
+    """
+    from ffdraft.engine import types
+
+    state = types.DraftState(
+        teams=12, rounds=15, draft_slot=3, picked=(), my_uids=()
+    )
+    assert state.overall_pick == 1
+    assert state.my_next_picks(count=4) == (3, 22, 27, 46)
+
+    after_two_rounds = types.DraftState(
+        teams=12, rounds=15, draft_slot=3,
+        picked=tuple(f"p{i:05d}" for i in range(1, 25)), my_uids=("p00003",),
+    )
+    assert after_two_rounds.overall_pick == 25
+    assert after_two_rounds.my_next_picks(count=2) == (27, 46)
+
+
+def test_a_recommendation_carries_its_reason():
+    """Parent spec 3.3: 'explainable in one sentence per recommendation'. A
+    ranked list with no reason cannot be sanity-checked under a 60-second
+    clock, which is the only condition it is ever read in."""
+    from ffdraft.engine import types
+
+    rec = types.Recommendation(
+        player_uid="p00001", display_name="Jahmyr Gibbs", position="RB",
+        vor=315.43, vona=42.1, survival_next=0.02, tier=1,
+        reason="RB1 in tier 1; 2% chance he lasts to your next pick",
+    )
+    assert rec.reason
+    assert 0.0 <= rec.survival_next <= 1.0
