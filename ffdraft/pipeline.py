@@ -28,7 +28,15 @@ import polars as pl
 from ffdraft.config import Config
 from ffdraft.data import snapshot
 from ffdraft.data.ratelimit import RateLimiter
-from ffdraft.data.sources import espn, fantasypros, ffb_ids, nflverse, nflverse_stats, sleeper
+from ffdraft.data.sources import (
+    espn,
+    fantasypros,
+    ffb_ids,
+    ffcalculator,
+    nflverse,
+    nflverse_stats,
+    sleeper,
+)
 from ffdraft.identity import resolve as rz
 from ffdraft.identity.normalize import load_aliases
 from ffdraft.identity.registry import Registry, seed_dst_entries
@@ -70,6 +78,59 @@ _ENTITY = {
 #: right entity per source, since two rows sharing a source and differing
 #: only by entity remain genuinely ambiguous to any lookup keyed on source alone.
 _ADP_ENTITY = "adp"
+
+#: FFCalculator's ADP entity. Its OWN, never the shared `_ADP_ENTITY` above.
+#:
+#: TWO sources already write under "adp" (fantasypros and sleeper),
+#: distinguished ONLY by `source`. Any lookup keyed on entity alone therefore
+#: already gets whichever of the two is newest; adding a THIRD writer there
+#: would bury both for any consumer reading by newest-snapshot without a
+#: source filter. That is not hypothetical -- it is exactly the scoping
+#: mistake that misfiled the historical ADP snapshots in Phase 2 (see
+#: BACKTEST_ADP_ENTITY_PREFIX for the measurement: four backtest snapshots
+#: buried the live board and 66 draft-relevant players silently left the
+#: coverage population).
+#:
+#: A distinct ENTITY, following the `adp_backtest_YYYY` precedent, makes the
+#: separation structural rather than a convention someone has to remember.
+#: FFCalculator's frame is also NOT schema-compatible with the shared "adp"
+#: frame -- it carries adp_stdev/adp_high/adp_low/times_drafted and no
+#: ecr/tier -- so a consumer that picked it up by accident would break on
+#: columns, or worse, silently read an `adp` column measured against a
+#: different population.
+FFCALCULATOR_ADP_ENTITY = "adp_ffcalculator"
+
+
+def pull_ffcalculator_adp(
+    cfg: Config,
+    con: duckdb.DuckDBPyConnection,
+    *,
+    client: httpx.Client,
+    teams: int,
+    year: int,
+    limiter: RateLimiter,
+) -> snapshot.SnapshotMeta:
+    """Snapshot FFCalculator's ADP. Its OWN entity, never the shared `adp`.
+
+    Raises rather than returning a degraded result: unlike the ADP halves of
+    _pull_one (which must not cost an already-durable players snapshot), this
+    pull has nothing else riding on it -- the whole command IS the ADP -- so
+    there is no partial success worth preserving and the caller gets the real
+    error.
+    """
+    payload, _raw = ffcalculator.fetch(
+        client, teams=teams, year=year, limiter=limiter, con=con
+    )
+    frame = ffcalculator.to_adp(payload)
+    return snapshot.write_snapshot(
+        cfg, con, "ffcalculator", FFCALCULATOR_ADP_ENTITY, frame,
+        retention_class="reference",
+        # An on-disk record only -- params never reaches snapshot_log and
+        # cannot scope any lookup (see BACKTEST_ADP_ENTITY_PREFIX). Recorded
+        # anyway because a 10-team ADP and a 12-team ADP are different
+        # populations and the meta.json is the only place that is written down.
+        params={"teams": teams, "year": year},
+    )
 
 
 @dataclass(frozen=True)

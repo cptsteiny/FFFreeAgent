@@ -571,3 +571,139 @@ def test_sleeper_adp_outage_does_not_lose_the_players_snapshot(cfg, con, client,
         "SELECT count(*) FROM snapshot_log WHERE source = 'sleeper' AND entity = 'adp'"
     ).fetchone()[0]
     assert adp_rows == 0
+
+
+# --------------------------------------------------------------------------
+# FFCalculator ADP -- the third ADP source, and the only one with a stddev.
+#
+# The tests below are almost entirely about SNAPSHOT ENTITY SCOPING. Two
+# sources already write under the shared "adp" entity, distinguished only by
+# `source`, and a lookup keyed on entity alone therefore already returns
+# whichever is newest. A third writer there would bury both. This exact
+# mistake misfiled the historical ADP snapshots once already (see
+# pipeline.BACKTEST_ADP_ENTITY_PREFIX), so it gets a test rather than a
+# convention.
+# --------------------------------------------------------------------------
+
+
+def _ffcalc_payload():
+    return {
+        "status": "Success",
+        "players": [
+            {"player_id": 4321, "name": "Jahmyr Gibbs", "position": "RB",
+             "team": "DET", "adp": 1.5, "stdev": 0.7, "high": 1, "low": 4,
+             "times_drafted": 812, "bye": 5},
+            {"player_id": 5555, "name": "Denver Broncos", "position": "DEF",
+             "team": "DEN", "adp": 120.4, "stdev": 14.2, "high": 96, "low": 168,
+             "times_drafted": 310, "bye": 14},
+        ],
+    }
+
+
+@respx.mock
+def test_ffcalculator_adp_writes_its_own_entity_never_the_shared_adp(
+    cfg, con, client, limiter
+):
+    """THE hazard. `adp_ffcalculator`, never `adp`.
+
+    A row under the shared entity would be picked up by any consumer reading
+    ADP by newest-snapshot without a source filter -- and FFCalculator's
+    frame is not even schema-compatible with that one (it has no ecr/tier).
+    """
+    respx.get("https://fantasyfootballcalculator.com/api/v1/adp/ppr").mock(
+        return_value=httpx.Response(200, json=_ffcalc_payload())
+    )
+
+    meta = pipeline.pull_ffcalculator_adp(
+        cfg, con, client=client, teams=12, year=2026, limiter=limiter
+    )
+
+    assert meta.entity == "adp_ffcalculator"
+    assert pipeline.FFCALCULATOR_ADP_ENTITY == "adp_ffcalculator"
+    assert pipeline.FFCALCULATOR_ADP_ENTITY != pipeline._ADP_ENTITY
+
+    rows = con.execute(
+        "SELECT source, entity, retention_class FROM snapshot_log"
+    ).fetchall()
+    assert rows == [("ffcalculator", "adp_ffcalculator", "reference")]
+
+    # Nothing at all landed under the shared entity, from any source.
+    buried = con.execute(
+        "SELECT count(*) FROM snapshot_log WHERE entity = ?",
+        [pipeline._ADP_ENTITY],
+    ).fetchone()[0]
+    assert buried == 0
+
+
+@respx.mock
+def test_ffcalculator_adp_does_not_bury_an_existing_shared_adp_snapshot(
+    cfg, con, client, limiter
+):
+    """The failure this scoping exists to prevent, staged end to end.
+
+    A consumer reading the newest snapshot for entity 'adp' with no source
+    filter must still get the fantasypros frame after an FFCalculator pull.
+    """
+    existing = pl.DataFrame(
+        {"fantasypros_id": ["1"], "display_name": ["Someone"],
+         "merge_name": ["someone"], "position": ["RB"], "team_abbr": ["DET"],
+         "adp": [1.0], "ecr": [1.0], "tier": [1.0]}
+    )
+    from ffdraft.data import snapshot as snap
+    snap.write_snapshot(
+        cfg, con, "fantasypros", pipeline._ADP_ENTITY, existing,
+        retention_class="reference",
+    )
+
+    respx.get("https://fantasyfootballcalculator.com/api/v1/adp/ppr").mock(
+        return_value=httpx.Response(200, json=_ffcalc_payload())
+    )
+    pipeline.pull_ffcalculator_adp(
+        cfg, con, client=client, teams=12, year=2026, limiter=limiter
+    )
+
+    # Entity-alone lookup -- exactly what the shared-entity consumers do.
+    newest_source = con.execute(
+        "SELECT source FROM snapshot_log WHERE entity = ?"
+        " ORDER BY pulled_at DESC, snapshot_id DESC LIMIT 1",
+        [pipeline._ADP_ENTITY],
+    ).fetchone()[0]
+    assert newest_source == "fantasypros"
+
+
+@respx.mock
+def test_ffcalculator_adp_snapshot_keeps_the_stdev_on_disk(
+    cfg, con, client, limiter
+):
+    """The dispersion must survive the parquet round trip, non-null and
+    non-zero. This source has no other reason to exist."""
+    respx.get("https://fantasyfootballcalculator.com/api/v1/adp/ppr").mock(
+        return_value=httpx.Response(200, json=_ffcalc_payload())
+    )
+    meta = pipeline.pull_ffcalculator_adp(
+        cfg, con, client=client, teams=12, year=2026, limiter=limiter
+    )
+
+    frame = pl.read_parquet(Path(cfg.root) / meta.path / "data.parquet")
+    assert frame.height == 2
+    assert "adp_stdev" in frame.columns
+    assert frame["adp_stdev"].null_count() == 0
+    assert frame.filter(pl.col("adp_stdev") == 0.0).height == 0
+    gibbs = frame.filter(pl.col("merge_name") == "jahmyrgibbs").to_dicts()[0]
+    assert gibbs["adp_stdev"] == pytest.approx(0.7)
+
+
+@respx.mock
+def test_ffcalculator_adp_pull_fails_closed_on_an_empty_payload(
+    cfg, con, client, limiter
+):
+    """No snapshot at all is better than an empty-but-valid-looking one:
+    a flat ADP frame makes every survival curve flat and says nothing."""
+    respx.get("https://fantasyfootballcalculator.com/api/v1/adp/ppr").mock(
+        return_value=httpx.Response(200, json={"status": "Success", "players": []})
+    )
+    with pytest.raises(ValueError, match="no players"):
+        pipeline.pull_ffcalculator_adp(
+            cfg, con, client=client, teams=12, year=2026, limiter=limiter
+        )
+    assert con.execute("SELECT count(*) FROM snapshot_log").fetchone()[0] == 0

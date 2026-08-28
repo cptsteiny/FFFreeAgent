@@ -11,6 +11,7 @@ CLI code needs to change -- see the report for details.
 """
 from __future__ import annotations
 
+import pathlib
 from datetime import datetime, timezone
 
 import duckdb
@@ -39,6 +40,7 @@ board_app = typer.Typer(help="The draft board / cheat sheet.")
 data_app = typer.Typer(help="Snapshot and retention management.")
 history_app = typer.Typer(help="Historical actuals pulls.")
 backtest_app = typer.Typer(help="Historical projection + ADP pulls for the backtest.")
+adp_app = typer.Typer(help="ADP pulls (FantasyFootballCalculator).")
 
 app.add_typer(auth_app, name="auth")
 app.add_typer(league_app, name="league")
@@ -49,6 +51,7 @@ app.add_typer(board_app, name="board")
 app.add_typer(data_app, name="data")
 app.add_typer(history_app, name="history")
 app.add_typer(backtest_app, name="backtest")
+app.add_typer(adp_app, name="adp")
 
 #: Message shown for any command that needs Tasks 12-15 (Yahoo auth / league pull),
 #: which are not implemented yet -- blocked on a Yahoo developer credential.
@@ -259,6 +262,56 @@ def players_pull() -> None:
         typer.echo(f"\n{len(failed)} of {len(results)} source(s) failed.")
         raise typer.Exit(1)
     typer.echo(f"\nAll {len(results)} source(s) pulled successfully.")
+
+
+@adp_app.command("pull")
+def adp_pull(
+    teams: int = typer.Option(
+        12, "--teams", help="League size. A 10-team ADP is a different population from a 12-team one."
+    ),
+    year: int = typer.Option(
+        None, "--year", help="Draft season. Defaults to the current calendar year."
+    ),
+) -> None:
+    """Pull FantasyFootballCalculator's ADP -- the only source with a stddev.
+
+    Thin caller: the fetch, parse and snapshot live in
+    pipeline.pull_ffcalculator_adp so they are reachable by tests without
+    going through CliRunner (docs/DEFERRED.md #3.1).
+
+    Writes under the entity `adp_ffcalculator`, NOT the shared `adp` -- see
+    pipeline.FFCALCULATOR_ADP_ENTITY.
+
+    ADP data courtesy of Fantasy Football Calculator
+    (https://fantasyfootballcalculator.com).
+    """
+    cfg, con = _ctx()
+    season = year if year is not None else datetime.now(timezone.utc).year
+
+    with httpx.Client() as client:
+        meta = pipeline.pull_ffcalculator_adp(
+            cfg, con, client=client, teams=teams, year=season,
+            limiter=RateLimiter(),
+        )
+
+    frame = pl.read_parquet(pathlib.Path(cfg.root) / meta.path / "data.parquet")
+    with_stdev = int(frame["adp_stdev"].is_not_null().sum())
+    median_drafts = frame["times_drafted"].median()
+
+    typer.echo(
+        f"  ffcalculator  {meta.row_count} rows -> snapshot {meta.snapshot_id}"
+    )
+    typer.echo(f"    teams={teams} year={season} entity={meta.entity}")
+    # The stddev count is the headline number, not a detail: this source is
+    # ingested for its dispersion alone, so a frame that arrived without one
+    # has failed at the only job it has, however many rows it carries.
+    typer.echo(f"    adp_stdev present on {with_stdev} of {meta.row_count} rows")
+    if with_stdev < meta.row_count:
+        typer.echo(
+            f"    WARNING: {meta.row_count - with_stdev} row(s) have NO dispersion."
+            " `survival` cannot fit a curve for those players from this source."
+        )
+    typer.echo(f"    median times_drafted: {median_drafts}")
 
 
 @projections_app.command("pull")
