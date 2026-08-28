@@ -37,6 +37,8 @@ see test_skill_players_are_not_swallowed_by_the_dst_lookup.
 """
 from __future__ import annotations
 
+import math
+
 import httpx
 import polars as pl
 
@@ -86,24 +88,48 @@ def fetch(
 def _float_or_none(value: object) -> float | None:
     """NULL IS NOT ZERO. A 0.0 stdev claims perfect market consensus, which
     would make the survival curve a step function: certainly available right
-    up to the ADP, then certainly gone. Absent means unknown."""
+    up to the ADP, then certainly gone. Absent means unknown.
+
+    NON-FINITE IS ALSO NOT A MEASUREMENT, and it is the least visible form
+    of this bug. `json.loads` accepts bare `NaN`/`Infinity` literals by
+    default -- PHP's `json_encode` emits exactly that for a degenerate
+    float -- and `float()` accepts them plus the strings "NaN"/"inf". A NaN
+    that survives here passes EVERY null check downstream: `null_count()`
+    stays 0, the CLI counts the row as having dispersion and suppresses its
+    warning, and `survival` returns a NaN probability. NaN compares False
+    against everything, so it never raises; it just sorts unpredictably in
+    the recommendation ranking. Coerce to None so it is indistinguishable
+    from "never measured", which is what it is.
+    """
     if value is None:
         return None
     try:
-        return float(value)
+        out = float(value)
     except (TypeError, ValueError):
         return None
+    return out if math.isfinite(out) else None
 
 
 def _int_or_none(value: object) -> int | None:
     """The same rule for `times_drafted`, which is the SAMPLE SIZE behind
     `adp_stdev`. A 0 here would claim the dispersion was measured over zero
-    drafts -- a far stronger statement than "we do not know how many"."""
+    drafts -- a far stronger statement than "we do not know how many".
+
+    Non-finite is rejected here too, and `int()` raises OverflowError rather
+    than ValueError on an infinity, which would abort the whole pull over
+    one degenerate row.
+    """
     if value is None:
         return None
     try:
-        return int(value)
+        out = float(value)
     except (TypeError, ValueError):
+        return None
+    if not math.isfinite(out):
+        return None
+    try:
+        return int(out)
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

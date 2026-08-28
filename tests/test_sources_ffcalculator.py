@@ -228,3 +228,50 @@ def test_fetch_hits_the_documented_endpoint_with_the_right_params():
     assert request.url.params["year"] == "2026"
     assert payload["players"][0]["name"] == "Jahmyr Gibbs"
     assert isinstance(raw, bytes)
+
+
+def test_a_nan_dispersion_is_null_not_a_number():
+    """NaN IS NOT A MEASUREMENT, and it defeats every null check.
+
+    `json.loads` accepts bare `NaN`/`Infinity` literals by default (PHP's
+    `json_encode` emits exactly that for a degenerate float), and
+    `float("nan")` succeeds, so a NaN sails through as a real value:
+    `null_count()` stays 0, the CLI's non-null tally counts the row as
+    HAVING dispersion and suppresses its warning, and `survival` then
+    computes a NaN probability. NaN compares False against everything, so a
+    NaN survival does not raise -- it silently sorts unpredictably in the
+    recommendation ranking.
+
+    This is the null-is-not-zero rule in its least visible form: the value
+    is not 0.0, it is worse, because it claims to be measured.
+    """
+    payload = {
+        "players": [
+            {
+                "player_id": "1", "name": "Nan Guy", "position": "RB",
+                "team": "DET", "adp": 10.0, "stdev": float("nan"),
+                "high": 5, "low": 15, "times_drafted": 100,
+            },
+            {
+                "player_id": "2", "name": "Inf Guy", "position": "RB",
+                "team": "ATL", "adp": 11.0, "stdev": float("inf"),
+                "high": 6, "low": 16, "times_drafted": float("inf"),
+            },
+            {
+                "player_id": "3", "name": "Real Guy", "position": "RB",
+                "team": "LAR", "adp": 12.0, "stdev": 1.0,
+                "high": 7, "low": 17, "times_drafted": 100,
+            },
+        ]
+    }
+    frame = ffcalculator.to_adp(payload)
+
+    # The non-finite rows are NULL -- indistinguishable from "never measured".
+    assert frame["adp_stdev"].null_count() == 2
+    assert not frame["adp_stdev"].is_nan().any()
+    # An infinite times_drafted must null out, not raise OverflowError.
+    assert frame["times_drafted"].null_count() == 1
+    # The real measurement is untouched.
+    real = frame.filter(pl.col("display_name") == "Real Guy")
+    assert real["adp_stdev"][0] == 1.0
+    assert real["times_drafted"][0] == 100
