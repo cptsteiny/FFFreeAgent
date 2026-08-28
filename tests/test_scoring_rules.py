@@ -66,3 +66,29 @@ def test_roster_keys_are_canonical_positions_not_the_leagues_spelling():
     assert r.roster["QB"] == 1
     # The SHAPE is unchanged -- this is a rename, not a re-count.
     assert sum(r.roster.values()) == 9
+
+
+def test_two_slots_normalizing_to_one_position_fail_closed():
+    """A collision must RAISE, not silently keep whichever came last.
+
+    `DEF` and `DST` both normalize to `DST`, so a `league.toml` naming both
+    would otherwise lose one slot count to dict overwrite -- a miscounted
+    starter slot, which is precisely the class of silent miscount that made
+    the DST replacement level the BEST defense. Fail closed instead.
+
+    This pins the guard itself: without the collision check the call below
+    returns quietly, and an unfailable guard is worse than none.
+    """
+    import pytest
+
+    from ffdraft.scoring.rules import _canonical_roster
+
+    with pytest.raises(ValueError, match="same position twice"):
+        _canonical_roster({"DEF": 1, "DST": 1})
+
+    # The non-colliding path is untouched: FLEX is exempt, DEF still maps.
+    assert _canonical_roster({"QB": 1, "FLEX": 2, "DEF": 1}) == {
+        "QB": 1,
+        "FLEX": 2,
+        "DST": 1,
+    }

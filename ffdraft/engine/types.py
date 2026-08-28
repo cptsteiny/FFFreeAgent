@@ -52,15 +52,16 @@ def validate_strategy(strategy: str) -> str:
 def starter_slots(r: ScoringRules) -> dict[str, int]:
     """Leaguewide starter slots per position, derived from league.toml.
 
-    Derived, never hardcoded: this league is QB1/WR2/RB1/TE1/FLEX2/K1/DEF1,
+    Derived, never hardcoded: this league is QB1/WR2/RB1/TE1/FLEX2/K1/DST1,
     which is ONE dedicated RB and TWO flex spots. A hardcoded conventional
     shape would misprice every RB on the board.
 
-    POSITION KEYS ARE NORMALIZED, and that is load-bearing rather than tidy.
-    `league.toml` spells the defense slot `DEF`; `identity.normalize` maps
-    DEF/D-ST to `DST`, which is what the registry, every built board and every
-    `player_value` row actually carry. `baseline.compute` looks the slot count
-    up as `slots.get("DST", 0)`, so an un-normalized dict returns **0** and
+    POSITION KEYS ARRIVE ALREADY CANONICAL, and that is load-bearing rather
+    than tidy. `league.toml` spells the defense slot `DEF`; `ScoringRules`
+    normalizes it to `DST` at construction (see `rules._canonical_roster`),
+    which is what the registry, every built board and every `player_value`
+    row actually carry. `baseline.compute` looks the slot count up as
+    `slots.get("DST", 0)`, so a raw `DEF` dict returns **0** and
     `_nth_best(points, "DST", 0)` then takes the BEST defense as replacement
     level instead of the 12th.
 
@@ -72,11 +73,12 @@ def starter_slots(r: ScoringRules) -> dict[str, int]:
     only because it returns early on a different code path that never consults
     these slots.
 
-    `FLEX` is passed through UNNORMALIZED on purpose: it is a slot, not a
-    position, and `normalize_position` has no business mapping it. Same
-    treatment as `draft_sim._open_slots` and `roster_score._starting_slots`,
-    which both normalize this dict and both document why -- this function was
-    the one consumer that did not, and it is the fourth instance of that seam.
+    `FLEX` survives as its own key on purpose: it is a slot, not a position,
+    and `normalize_position` has no business mapping it. `_canonical_roster`
+    exempts it via `NON_POSITION_SLOTS`, so the flex slot count is preserved
+    here without this function having to know about the distinction -- which
+    is the point of normalizing once, at construction, rather than in each of
+    the four consumers that previously had to remember.
     """
     # Keys are ALREADY canonical -- `ScoringRules` normalizes at construction
     # (see `rules._canonical_roster` for the four defects that motivated it).
